@@ -1,0 +1,78 @@
+# Builds the iPhone app and attaches it to a GitHub release, so it can be put on a phone without
+# opening Xcode.
+#
+# The IPA is UNSIGNED on purpose: there is no paid Apple Developer account yet, and a free
+# Personal Team cannot sign on a CI machine (its certificates live in one person's Xcode). A
+# sideloading tool — AltStore, Sideloadly, or Xcode's Devices window — re-signs it with your own
+# Apple ID when you install it. That signature expires after 7 days, same as a build from Xcode.
+# When there is a paid account, replace the "Package" step with an archive + export and TestFlight
+# upload (docs/design/2026-12-25-ios-client.md, phase 6).
+name: iOS release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:        # a dry run from the Actions tab: builds, uploads as a workflow artifact
+
+permissions:
+  contents: write           # attach the IPA to the release
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        # iOS 18 deployment target, Swift 6 language mode.
+        run: |
+          ls /Applications | grep -i '^Xcode' || true
+          sudo xcode-select -s /Applications/Xcode_16.4.app || true
+          xcodebuild -version
+
+      - name: Install xcodegen
+        run: brew install xcodegen
+
+      - name: Generate project
+        working-directory: iOS
+        run: xcodegen
+
+      - name: Build (unsigned)
+        working-directory: iOS
+        run: |
+          xcodebuild build \
+            -project FleetViewMobile.xcodeproj \
+            -scheme FleetViewMobile \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | tail -n 40
+
+      - name: Package
+        id: pkg
+        working-directory: iOS
+        run: |
+          app=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n1)
+          test -n "$app" || { echo "no .app produced"; exit 1; }
+          version="${GITHUB_REF_NAME:-dev}"
+          [ "$GITHUB_EVENT_NAME" = release ] || version="dev-${GITHUB_SHA::7}"
+          mkdir -p Payload && cp -R "$app" Payload/
+          out="FleetView-iOS-${version}.ipa"
+          zip -qry "$out" Payload
+          echo "ipa=iOS/$out" >> "$GITHUB_OUTPUT"
+          ls -lh "$out"
+
+      - name: Attach to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "${{ steps.pkg.outputs.ipa }}" --clobber
+
+      - name: Keep as workflow artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: FleetView-iOS
+          path: ${{ steps.pkg.outputs.ipa }}
