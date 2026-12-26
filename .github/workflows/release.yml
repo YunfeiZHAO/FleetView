@@ -1,0 +1,135 @@
+# One release, both platforms: the Mac app and the iPhone app are built from the same tag, share
+# its version, and are attached to the same GitHub release.
+#
+#   git tag v0.6.0 && git push origin v0.6.0     → test, build both, publish release v0.6.0
+#   git tag v0.6.0-rc.1 && git push …            → same, but marked pre-release
+#   Actions → Release → Run workflow             → dry run: builds both, publishes nothing
+#
+# A pre-release matters: the Mac app's "Check for Updates" reads /releases/latest, which GitHub
+# answers with the newest NON-pre-release. -rc tags exercise this whole pipeline without offering
+# anything to anyone's running FleetView.
+#
+# Asset names are load-bearing: SelfUpdate installs the FIRST asset ending in `.zip` and expects
+# `FleetView.app` at the top of it. The iPhone app is therefore an `.ipa`, never a `.zip`.
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to stamp on the dry-run builds (no leading v)"
+        default: "0.0.0-dev"
+
+permissions:
+  contents: write
+
+env:
+  # Tag v0.6.0 → 0.6.0; a manual run uses the input.
+  VERSION: ${{ github.event_name == 'push' && github.ref_name || format('v{0}', inputs.version) }}
+
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift run FleetViewAuditTests
+
+  mac:
+    needs: test
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }       # the build number is the commit count
+
+      # Sign with the SAME identity as the local builds, or every release is a different app to TCC
+      # and every granted permission (Full Disk Access included) dies on update — see CLAUDE.md and
+      # docs/design/2026-08-23-tcc-permissions.md. One-time setup: export "FleetView Local Signing"
+      # from Keychain Access as .p12, then
+      #   base64 -i cert.p12 | gh secret set MAC_SIGN_P12
+      #   gh secret set MAC_SIGN_P12_PASSWORD
+      # Without the secrets the build still works but is ad-hoc signed, and says so below.
+      - name: Import signing identity
+        env:
+          P12: ${{ secrets.MAC_SIGN_P12 }}
+          P12_PASSWORD: ${{ secrets.MAC_SIGN_P12_PASSWORD }}
+        run: |
+          if [ -z "$P12" ]; then
+            echo "::warning::MAC_SIGN_P12 not set — the app is ad-hoc signed; every user must re-grant permissions after installing it"
+            exit 0
+          fi
+          kc="$RUNNER_TEMP/fv.keychain-db"; pw="$(uuidgen)"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$pw" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$pw" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pw" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+
+      - name: Package
+        # SKIP_TREEFLOW: the script would otherwise stop at an interactive prompt.
+        run: FV_VERSION="${VERSION#v}" SKIP_TREEFLOW=1 ./scripts/package_app.sh
+
+      - name: Zip
+        # ditto, not zip: it keeps the bundle's symlinks, modes and xattrs, which is what
+        # SelfUpdate's own `ditto -x -k` expects to unpack.
+        run: |
+          codesign -dv FleetView.app 2>&1 | grep -E 'Authority|Signature' || true
+          ditto -c -k --keepParent FleetView.app "FleetView-${VERSION#v}.zip"
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: "FleetView-*.zip" }
+
+  ios:
+    needs: test
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: brew install xcodegen
+      - name: Generate project
+        working-directory: iOS
+        run: xcodegen
+
+      # UNSIGNED on purpose: no paid Apple Developer account yet, and a free Personal Team cannot
+      # sign on CI. Sideloadly / AltStore / Xcode re-sign it with your own Apple ID on install (and
+      # that lasts 7 days). With a paid account this step becomes archive + export + TestFlight.
+      - name: Build (unsigned)
+        working-directory: iOS
+        run: |
+          xcodebuild build \
+            -project FleetViewMobile.xcodeproj -scheme FleetViewMobile \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            MARKETING_VERSION="${VERSION#v}" CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD)" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | tail -n 30
+      - name: Package
+        working-directory: iOS
+        run: |
+          app=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n1)
+          test -n "$app" || { echo "no .app produced"; exit 1; }
+          mkdir Payload && cp -R "$app" Payload/
+          zip -qry "FleetView-iOS-${VERSION#v}.ipa" Payload
+      - uses: actions/upload-artifact@v4
+        with: { name: ios, path: "iOS/FleetView-iOS-*.ipa" }
+
+  publish:
+    # Only for a pushed tag, and only when BOTH platforms built — a release with one half is worse
+    # than none, since the Mac's updater would offer it.
+    if: github.event_name == 'push'
+    needs: [mac, ios]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          flags="--generate-notes"
+          case "$VERSION" in *-*) flags="$flags --prerelease" ;; esac
+          gh release create "$VERSION" dist/* --repo "$REPO" --title "$VERSION" $flags
