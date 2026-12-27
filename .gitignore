@@ -51,7 +51,3 @@ iOS/FleetViewMobile/Info.plist
 # Local documentation — design notes, incident reports, screenshots. Kept on disk for
 # reference but not part of the shipped repo.
 docs/
-
-# Agent/CLI working files — local to whoever is operating a fleet, not part of the program.
-.claude/
-CLAUDE.md
