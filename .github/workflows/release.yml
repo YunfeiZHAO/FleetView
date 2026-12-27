@@ -11,6 +11,12 @@
 #
 # Asset names are load-bearing: SelfUpdate installs the FIRST asset ending in `.zip` and expects
 # `FleetView.app` at the top of it. The iPhone app is therefore an `.ipa`, never a `.zip`.
+# The three build jobs run on the owner's own Mac (label fleetview-mac), not GitHub's hosted macOS
+# pool, which can queue for a long time. The repository is public, so a self-hosted runner is only
+# safe while nothing here triggers on pull requests: tags and manual runs need write access, and
+# `github.actor == github.repository_owner` is a second lock on top of the tag ruleset.
+# Because the Mac already holds the "FleetView Local Signing" identity, the MAC_SIGN_P12 import step
+# below is a no-op there (it only warns when the secret is unset).
 name: Release
 
 on:
@@ -31,14 +37,16 @@ env:
 
 jobs:
   test:
-    runs-on: macos-15
+    runs-on: [self-hosted, fleetview-mac]
+    if: github.actor == github.repository_owner
     steps:
       - uses: actions/checkout@v4
       - run: swift run FleetViewAuditTests
 
   mac:
     needs: test
-    runs-on: macos-15
+    runs-on: [self-hosted, fleetview-mac]
+    if: github.actor == github.repository_owner
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }       # the build number is the commit count
@@ -84,7 +92,8 @@ jobs:
 
   ios:
     needs: test
-    runs-on: macos-15
+    runs-on: [self-hosted, fleetview-mac]
+    if: github.actor == github.repository_owner
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
