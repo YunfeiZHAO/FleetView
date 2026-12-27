@@ -41,6 +41,12 @@ public struct RewindReply: Codable, Sendable, Equatable {
     public init(ok: Bool, error: String? = nil) { self.ok = ok; self.error = error }
 }
 
+/// `GET /new`'s answer: the new card's id, or `{"id":""}` when the project is unknown.
+public struct NewReply: Codable, Sendable, Equatable {
+    public let id: String
+    public init(id: String) { self.id = id }
+}
+
 /// Typed calls to one FleetView, over one route at a time.
 ///
 /// Carries the device token on every request (`Authorization: Bearer`); the server accepts and
@@ -244,6 +250,13 @@ public struct APIClient: Sendable {
         let q = [URLQueryItem(name: "id", value: id.uuidString), URLQueryItem(name: "text", value: text),
                  URLQueryItem(name: "nth", value: String(max(1, nth)))]
         return try decode(RewindReply.self, try await send(request("rewind", query: q, timeout: 30)).0)
+    }
+
+    /// `GET /new?projectId=` — a new terminal (card) in that project. Plain GET like the web page
+    /// sends; the answer is `{"id":"<uuid>"}`, or `{"id":""}` when the project is unknown.
+    public func newTerminal(projectId: UUID) async throws -> NewReply {
+        let q = [URLQueryItem(name: "projectId", value: projectId.uuidString)]
+        return try decode(NewReply.self, try await send(request("new", query: q)).0)
     }
 
     // MARK: - Plumbing
