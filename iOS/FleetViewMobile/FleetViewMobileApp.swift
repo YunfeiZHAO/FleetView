@@ -9,7 +9,7 @@ struct FleetViewMobileApp: App {
     @State private var incoming: PairingLink?
     @State private var tab: RootTab = .board
 
-    enum RootTab { case board, inbox, settings }
+    enum RootTab { case board, inbox, pm, files, settings }
 
     var body: some Scene {
         WindowGroup {
@@ -55,6 +55,14 @@ struct RootView: View {
                         .tabItem { Label("Inbox", systemImage: "tray") }
                         .badge(fleet.notifier.unseenCount(for: board.machineId) > 0
                                ? "\(fleet.notifier.unseenCount(for: board.machineId))" : nil)
+                    PMView(board: board)
+                        .tag(FleetViewMobileApp.RootTab.pm)
+                        .tabItem { Label("PM", systemImage: "person.badge.shield.checkmark") }
+                        .badge(PMStore.unseenCount(board) > 0 ? "\(PMStore.unseenCount(board))" : nil)
+                    FilesView(board: board)
+                        .tag(FleetViewMobileApp.RootTab.files)
+                        .tabItem { Label("Files", systemImage: "folder") }
+                        .badge(FilesStore.unseen(board) ? "•" : nil)
                     NavigationStack { SettingsView() }
                         .tag(FleetViewMobileApp.RootTab.settings)
                         .tabItem { Label("Settings", systemImage: "gearshape") }

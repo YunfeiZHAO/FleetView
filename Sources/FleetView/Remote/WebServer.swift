@@ -1011,7 +1011,11 @@ final class WebServer {
             out.append(meta)
         }
         out.sort { ($0["ts"] as? String ?? "") > ($1["ts"] as? String ?? "") }
-        // Sorted keys, or the same list comes out in another order and its tag never matches.
+        // Sorted keys, or the same list comes out in another order and its tag never matches. The
+        // meta is passed through raw, not re-encoded as `OutboxFile` (FleetViewClient): the rows
+        // are written by `fleetview-send`, a Python script outside this repo, so an entry with an
+        // extra key must still reach the phone byte-identically — the ETag above is over these
+        // bytes. `OutboxFile` is the shape the app decodes them with (unknown keys ignored).
         let data = (try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])) ?? Data("[]".utf8)
         WebAudit.shared.finish(scope, status: "200 OK", bytes: data.count, query: query)
         // Asked every 4 s and almost never different: the browser keeps it and gets a 304.
@@ -1115,7 +1119,8 @@ final class WebServer {
         }
     }
 
-    /// One directory as JSON: directories first, then files, each with what the row shows.
+    /// One directory as JSON: directories first, then files, each with what the row shows. Encoded
+    /// with the shared wire type (`BrowseListing`, FleetViewClient).
     ///
     /// Capped, because a project contains `node_modules` and a phone does not want ninety thousand
     /// rows — and the cap is reported rather than silently applied, so a short list can be trusted
@@ -1136,15 +1141,12 @@ final class WebServer {
         // Two passes rather than one sort: Swift's sort is not stable, and a `dir` comparison alone
         // would shuffle the name order inside each half.
         let ordered = rows.filter(\.dir) + rows.filter { !$0.dir }
-        let payload: [String: Any] = [
-            "path": dir.path,
-            "root": root.path,
-            "parent": dir.path == root.path ? "" : dir.deletingLastPathComponent().path,
-            "truncated": all.count > capped.count,
-            "entries": ordered.map { ["name": $0.name, "dir": $0.dir, "size": $0.size, "mtime": $0.mtime] },
-        ]
-        return ((try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8),
-                all.count, all.count > capped.count)
+        let payload = BrowseListing(
+            path: dir.path, root: root.path,
+            parent: dir.path == root.path ? "" : dir.deletingLastPathComponent().path,
+            truncated: all.count > capped.count,
+            entries: ordered.map { BrowseEntry(name: $0.name, dir: $0.dir, size: $0.size, mtime: $0.mtime) })
+        return (FleetWire.encode(payload), all.count, all.count > capped.count)
     }
 
     /// GET /read?path=<file> — the bytes of one file inside a project.
@@ -1237,30 +1239,32 @@ final class WebServer {
                             _ query: [String: String], _ scope: WebAudit.Scope) {
         projectRoots(conn) { [weak self] roots in
             guard let self else { return }
-            func answer(_ status: String, _ payload: [String: Any], facts: [String: AuditValue] = [:]) {
-                let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
+            // Typed wire replies (`SaveReply`/`ErrorReply`, FleetViewClient) so the phone and the
+            // page decode the same shape.
+            func answer(_ status: String, _ payload: some Encodable, facts: [String: AuditValue] = [:]) {
+                let data = FleetWire.encode(payload)
                 WebAudit.shared.finish(scope, status: status, bytes: data.count, query: query,
                                        facts: facts)
                 self.send(conn, status: status, type: "application/json", body: data,
                           setCookie: scope.setCookie)
             }
             guard head?.method.uppercased() == "POST" else {
-                answer("405 Method Not Allowed", ["error": "POST only"]); return
+                answer("405 Method Not Allowed", ErrorReply(error: "POST only")); return
             }
             guard let raw = query["path"], let target = Self.confine(raw, roots: roots) else {
-                answer("403 Forbidden", ["error": "that path is not inside a project"]); return
+                answer("403 Forbidden", ErrorReply(error: "that path is not inside a project")); return
             }
             let url = target.url
             guard Self.editable.contains(url.pathExtension.lowercased()) else {
-                answer("403 Forbidden", ["error": "only markdown files can be edited here"]); return
+                answer("403 Forbidden", ErrorReply(error: "only markdown files can be edited here")); return
             }
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue,
                   let current = try? Data(contentsOf: url) else {
-                answer("404 Not Found", ["error": "no such file"]); return
+                answer("404 Not Found", ErrorReply(error: "no such file")); return
             }
             guard String(data: body, encoding: .utf8) != nil else {
-                answer("400 Bad Request", ["error": "not UTF-8 text"]); return
+                answer("400 Bad Request", ErrorReply(error: "not UTF-8 text")); return
             }
             let was = AuditDigest.sha256(data: current), now = AuditDigest.sha256(data: body)
             let forced = query["force"] == "1"
@@ -1272,7 +1276,7 @@ final class WebServer {
                                             "file.base": query["base"].map { .string($0) },
                                             "forced": .bool(forced)])
             if !forced, query["base"] != was {
-                answer("409 Conflict", ["error": "changed", "version": was], facts: facts); return
+                answer("409 Conflict", SaveReply(version: was, error: "changed"), facts: facts); return
             }
             // The desktop file window's save: checked against `base` again at the moment of writing,
             // written beside the project rather than in it, swapped in with the file's mode, ACL and
@@ -1282,12 +1286,12 @@ final class WebServer {
             switch FileSave.save(body, to: url.path, base: forced ? nil : was, force: forced, allowInPlace: false) {
             case .saved:
                 FV.log("save: \(body.count) bytes → \(url.path)")
-                answer("200 OK", ["version": now, "bytes": body.count], facts: facts)
+                answer("200 OK", SaveReply(version: now, bytes: body.count), facts: facts)
             case .conflict(let current):
-                answer("409 Conflict", ["error": "changed", "version": current ?? was], facts: facts)
+                answer("409 Conflict", SaveReply(version: current ?? was, error: "changed"), facts: facts)
             case .failed(let why):
                 FV.log("save failed: \(url.path): \(why)")
-                answer("500 Internal Server Error", ["error": "could not write it"], facts: facts)
+                answer("500 Internal Server Error", ErrorReply(error: "could not write it"), facts: facts)
             }
         }
     }

@@ -55,6 +55,8 @@ public struct APIClient: Sendable {
         case decoding(String)
         case pairing(PairError, remaining: Int?)
         case unauthorized               // 401: the token is unknown or revoked — pair again
+        /// 409 from `/save`: the file changed since `base`; the reply carries the current version.
+        case saveConflict(SaveReply)
     }
 
     public let base: URL

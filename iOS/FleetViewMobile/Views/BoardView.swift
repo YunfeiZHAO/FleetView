@@ -7,6 +7,12 @@ struct BoardView: View {
     let board: BoardStore
     @State private var pairing = false
     @State private var selectedId: String?
+    /// The ⚡ list (fleet triggers) — the web's main-dashboard header button.
+    @State private var fleetTriggers = false
+    /// A project's archive drawer (removed cards, restorable).
+    @State private var archiveProject: WebSnapshot.Proj?
+    /// Card row swipe: remove archives server-side (`/action?do=remove`).
+    @State private var confirmArchive: WebSnapshot.Term?
 
     var body: some View {
         NavigationStack {
@@ -21,6 +27,14 @@ struct BoardView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { macMenu }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { fleetTriggers = true } label: {
+                        let running = board.snapshot?.fleetTriggersRunning ?? 0
+                        Image(systemName: "bolt")
+                            .badge(running > 0 ? "\(running)" : nil)
+                    }
+                    .accessibilityLabel("Fleet triggers")
+                }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 ConnectionPill(board: board).padding(.vertical, 6)
@@ -37,6 +51,26 @@ struct BoardView: View {
                     .presentationDetents([.medium, .large])
             }
             .sheet(isPresented: $pairing) { NavigationStack { PairView(onDone: { pairing = false }) } }
+            .sheet(isPresented: $fleetTriggers) {
+                FleetTriggersView(board: board)
+            }
+            .sheet(item: $archiveProject) { project in
+                ArchiveView(board: board, project: project)
+            }
+            .confirmationDialog("Archive \(confirmArchive?.name ?? "")?", isPresented: Binding(
+                get: { confirmArchive != nil }, set: { if !$0 { confirmArchive = nil } }), titleVisibility: .visible) {
+                Button("Archive", role: .destructive) {
+                    if let t = confirmArchive, let id = UUID(uuidString: t.id) {
+                        Task {
+                            _ = try? await board.api()?.action(id: id, do: "remove")
+                            board.refetchState()
+                        }
+                    }
+                    confirmArchive = nil
+                }
+            } message: {
+                Text("The card leaves the board and lands in the project's history, restorable from there.")
+            }
         }
     }
 
@@ -89,6 +123,13 @@ struct BoardView: View {
                         Spacer()
                         let running = (byProject[project.id] ?? []).filter { $0.status == "working" }.count
                         if running > 0 { Text("\(running) running").foregroundStyle(.blue) }
+                        // The project's history (removed cards): shown when there is any.
+                        if let h = project.history, h > 0 {
+                            Button { archiveProject = project } label: {
+                                Label("\(h)", systemImage: "archivebox").font(.caption)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
             }
@@ -103,6 +144,10 @@ struct BoardView: View {
     private func row(_ t: WebSnapshot.Term, project: String?) -> some View {
         Button { selectedId = t.id } label: { CardRow(board: board, term: t, project: project) }
             .buttonStyle(.plain)
+            .swipeActions {
+                // Removing a card archives it server-side (it stays in the project's history).
+                Button("Archive", role: .destructive) { confirmArchive = t }
+            }
     }
 
     private struct CardSheet: Identifiable { let id: String }

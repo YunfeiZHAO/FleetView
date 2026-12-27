@@ -118,19 +118,21 @@ final class StreamHub {
         ticking = true
         DispatchQueue.main.async { [weak self] in
             guard let self, let app = self.app else { self?.queue.async { self?.ticking = false }; return }
-            let (tag, cards): (String, [Card]) = MainActor.assumeIsolated {
+            // The ntfy setting rides along on the same main-actor read: it is an AppState
+            // property, and reading it off the actor would need another hop.
+            let (tag, cards, ntfy): (String, [Card], NtfySetting) = MainActor.assumeIsolated {
                 let pmId = app.pm.terminalId
                 let cards = app.terminals.map { t in
                     Card(id: t.id.uuidString, status: t.status.rawValue, name: t.name, prompt: t.lastPrompt,
                          transcript: t.transcriptPath, pm: t.id == pmId || app.pm.isWorker(t.id))
                 }
-                return (app.webState().etag, cards)
+                return (app.webState().etag, cards, app.ntfy)
             }
-            self.queue.async { self.ring(tag: tag, cards: cards) }
+            self.queue.async { self.ring(tag: tag, cards: cards, ntfy: ntfy) }
         }
     }
 
-    private func ring(tag: String, cards: [Card]) {
+    private func ring(tag: String, cards: [Card], ntfy: NtfySetting) {
         defer { ticking = false }
         if tag != lastTag {
             let first = lastTag == nil
@@ -141,8 +143,20 @@ final class StreamHub {
         for card in cards {
             status[card.id] = card.status
             if let attn = StreamEvent.attention(from: lastStatus[card.id], to: card.status) {
+                let prompt = String(card.prompt.prefix(200))
                 broadcast(StreamEvent(t: .attn, id: card.id, attn: attn, name: card.name,
-                                      prompt: String(card.prompt.prefix(200)), pm: card.pm ? true : nil))
+                                      prompt: prompt, pm: card.pm ? true : nil))
+                // The same event to ntfy, when the Mac is set up for it (AppState.ntfy, the `/ntfy`
+                // route): this is the attn path, so it fires headless — no client needs to be
+                // connected for the phone's ntfy app to see it. `Ntfy.post` is fire-and-forget on
+                // its own queue with a short timeout, so a dead ntfy server cannot hold this tick.
+                if ntfy.isOn {
+                    Ntfy.post(ntfy,
+                              title: "FleetView · \(card.name)",
+                              message: "\(attn.rawValue): \(prompt)",
+                              priority: attn == .needsYou ? "high" : (attn == .exited ? "low" : "default"),
+                              tags: "bell")
+                }
             }
         }
         lastStatus = status

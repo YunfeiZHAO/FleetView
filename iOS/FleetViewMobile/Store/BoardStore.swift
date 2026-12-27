@@ -54,6 +54,9 @@ final class BoardStore {
     /// Last `files` / `pm` doorbell — phase 5's Files and PM tabs read these.
     private(set) var lastFilesRing: Date?
     private(set) var lastPMRing: Date?
+    /// The threads of the last `/manager` answer, cached here so the PM tab's badge (which lives
+    /// in the tab bar, above the tab's own PMStore) can count them.
+    var pmThreads: [PMThread] = []
     /// Tells the Mac list when the connection learned something worth keeping.
     var onMacChanged: ((PairedMac) -> Void)?
 
