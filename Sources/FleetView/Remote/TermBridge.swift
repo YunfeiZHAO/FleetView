@@ -22,9 +22,10 @@ import Darwin
 /// `tmux -L <scratch> has-session` after the bridge is closed.
 ///
 /// All PTY I/O runs on a dedicated serial queue (`readQueue`), never the main actor: the read loop
-/// blocks in `poll` there, writes take the lock (the master is non-blocking, so a write can never
-/// wedge the close path), and the fd is only touched under the lock, so a closed fd number can
-/// never be reused underneath a late write.
+/// waits in `poll` there with the lock FREE (so a resize/write/close is never queued behind a
+/// poll), reads and writes take the lock (the master is non-blocking, so neither can wedge the
+/// close path), and the fd is only read under the lock, so a closed fd number can never be reused
+/// underneath a late read.
 public final class TermBridge: @unchecked Sendable {
     public let session: String
     private let tmuxPath: String
@@ -218,14 +219,26 @@ public final class TermBridge: @unchecked Sendable {
         _ = ioctl(fd, TIOCSWINSZ, &ws)
     }
 
-    /// Blocks in `poll` on the dedicated read queue; every PTY byte that arrives goes to `onOutput`.
+    /// Waits in `poll` on the dedicated read queue; every PTY byte that arrives goes to `onOutput`.
+    ///
+    /// The `poll` runs WITHOUT the lock: holding the lock across the wait let this loop re-acquire
+    /// it before `write`/`resize`/`close` could, starving them for arbitrarily long (observed as
+    /// the suite stalling inside the attach test's close). The lock is taken only to check the
+    /// closed flag and to `read` the bytes poll announced — the master is non-blocking, so that
+    /// critical section is a few instructions and can never wedge the lock. close() sets `closed`
+    /// and clears `masterFD` under the lock BEFORE closing the fd, so the loop either sees the
+    /// flag under the lock before touching the fd again, or poll returns POLLNVAL from the fd
+    /// closed underneath it — handled below as shutdown, not an error.
     private func readLoop(master: Int32) {
         var buf = [UInt8](repeating: 0, count: 65536)
         while true {
+            // Lock-free wait: resize/write/close never queue behind a poll.
+            var pfd = pollfd(fd: master, events: Int16(POLLIN), revents: 0)
+            let r = poll(&pfd, 1, 100)
+            // From here on the fd is only touched under the lock, so a concurrent close() can
+            // never free the fd number mid-read (a new bridge could reuse it).
             lock.lock()
             if closed || masterFD != master { lock.unlock(); break }
-            var pfd = pollfd(fd: master, events: Int16(POLLIN), revents: 0)
-            let r = poll(&pfd, 1, 250)
             if r > 0, pfd.revents & Int16(POLLIN) != 0 {
                 let n = read(master, &buf, buf.count)
                 lock.unlock()
@@ -236,7 +249,7 @@ public final class TermBridge: @unchecked Sendable {
             let hungUp = r > 0 && pfd.revents & Int16(POLLHUP | POLLERR | POLLNVAL) != 0
             lock.unlock()
             if r < 0 && errno != EINTR { break }
-            if hungUp { break }    // EIO/EOF: the attach client exited
+            if hungUp { break }    // HUP/ERR: the attach client exited; NVAL: close() closed the fd under poll
         }
         finish()
     }
