@@ -382,7 +382,7 @@ fails at SwiftTerm even on an untouched tree. Installed on 2026-12-25; the full 
   archive/restore. `files`/`pm` doorbell events drive tab badges.
 - Share extension: skipped — free provisioning (placeholder bundle id, no team) cannot grant the
   App Groups entitlement the token handoff needs; revisit with a paid account (phase 6).
-- Checked: `swift build`; 313 tests (`swift run FleetViewAuditTests`), incl. env-gated real-file
+- Checked: `swift build`; 320 tests (`swift run FleetViewAuditTests`), incl. env-gated real-file
   wire round-trips; app builds for the simulator, zero warnings.
 
 ## Verification

@@ -31,8 +31,9 @@ extension AppState {
                               caller: String?) -> (status: String, body: Data) {
         let engine = FleetTriggerEngine.shared
         // The answers are encoded with the shared wire types (FleetViewClient), so the app decodes
-        // exactly what the page does. FleetWire's encoder is sorted keys without escaping slashes —
-        // the same bytes JSONSerialization produced for these dicts before the move.
+        // exactly what the page does. FleetWire's encoder is sorted keys without escaping slashes;
+        // where a value contains '/', JSONSerialization would have written '\/'. No ETag is taken
+        // over these routes, so the bytes no one hashes may differ.
         func encoded<T: Encodable>(_ status: String, _ value: T) -> (String, Data) {
             (status, FleetWire.encode(value))
         }
