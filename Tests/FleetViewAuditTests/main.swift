@@ -312,6 +312,53 @@ let suites: [(String, [Test])] = [
         ("fresh state decodes with its tag", APIClientTests.testFreshStateDecodesWithItsTag),
         ("401 means pair again", APIClientTests.testA401MeansPairAgain),
         ("a pairing refusal says why and how many tries are left", APIClientTests.testAPairingRefusalSaysWhyAndHowManyTriesAreLeft),
+        ("/type posts a JSON body; the GET form keeps its query", APIClientTests.testTypePostsAJSONBody),
+        ("/type over GET keeps the query form", APIClientTests.testTypeGetKeepsTheQueryFormForThePageAndTheCLI),
+        ("/conversation sends paging params and remembers its tag per URL", APIClientTests.testConversationSendsPagingParamsAndRemembersItsTagPerURL),
+        ("/conversation prompts=1 and one image", APIClientTests.testConversationPromptsAndImages),
+        ("/key and /action post bodies", APIClientTests.testKeyAndActionPostBodies),
+        ("/upload posts raw bytes", APIClientTests.testUploadPostsRawBytes),
+        ("/capture and /rewind shapes", APIClientTests.testCaptureAndRewind),
+        ("with(base:) shares the ETag memory", APIClientTests.testWithBaseSharesTheETagMemory),
+    ]),
+
+    suite("Conversation wire — the bytes pinned across the move into FleetViewClient", ConversationWireTests.self, [
+        ("a rich /conversation encodes to the pinned bytes", ConversationWireTests.testRichConversationEncodesToThePinnedBytes),
+        ("a shell /conversation encodes to the pinned bytes", ConversationWireTests.testShellConversationEncodesToThePinnedBytes),
+        ("the prompts answer encodes to the pinned bytes", ConversationWireTests.testPromptsEncodeToThePinnedBytes),
+        ("/state encodes to the pinned bytes", ConversationWireTests.testStateEncodesToThePinnedBytes),
+        ("the pinned payloads decode and re-encode identically", ConversationWireTests.testPinnedPayloadsDecodeAndReencodeIdentically),
+        ("an answer without the paging fields still decodes", ConversationWireTests.testAPartialAnswerStillDecodes),
+        ("/type's answer shapes", ConversationWireTests.testTypeReplyShapes),
+        ("a real /conversation round-trips (FV_WIRE_CONV)", ConversationWireTests.testARealConversationRoundTripsWhenGiven),
+        ("real prompt text round-trips through ConvMsg (FV_WIRE_STATECOPY)", ConversationWireTests.testRealPromptTextRoundTripsThroughConvMsg),
+    ]),
+
+    suite("StreamClient — the /stream client codec", StreamClientTests.self, [
+        ("the socket goes to ws/wss on /stream", StreamClientTests.testTheSocketGoesToWsOrWssOnStream),
+        ("every event kind the hub sends decodes", StreamClientTests.testDecodeEventReadsEveryKindTheHubSends),
+        ("what is not an event is ignored", StreamClientTests.testDecodeEventIgnoresWhatIsNotAnEvent),
+        ("the new files/pm events are exactly these bytes", StreamClientTests.testTheNewEventsEncodeToExactlyTheseBytes),
+        ("the sub command encodes", StreamClientTests.testSubscribeCommandEncodes),
+        ("the /term resize control frame", StreamClientTests.testTermControlFrames),
+    ]),
+
+    suite("POST bodies — merged into the query params", PostBodyTests.self, [
+        ("strings pass through as they are", PostBodyTests.testStringsPassThroughAsTheyAre),
+        ("booleans become 1 and 0, not true and false", PostBodyTests.testBooleansBecomeOneAndZeroNotTrueAndFalse),
+        ("whole numbers have no decimal point", PostBodyTests.testWholeNumbersHaveNoDecimalPoint),
+        ("fractional numbers use their shortest form", PostBodyTests.testFractionalNumbersUseTheirShortestForm),
+        ("nested values and arrays are skipped", PostBodyTests.testNestedValuesAndArraysAreSkipped),
+        ("an unusable body is nil", PostBodyTests.testAnUnusableBodyIsNil),
+        ("the body wins over the query", PostBodyTests.testTheBodyWinsOverTheQuery),
+        ("an unusable body leaves the query exactly as it was", PostBodyTests.testAnUnusableBodyLeavesTheQueryExactlyAsItWas),
+    ]),
+
+    suite("TermBridge — /term's PTY bridge on a scratch socket", TermBridgeTests.self, [
+        ("the attach argv is pinned", TermBridgeTests.testAttachArgs),
+        ("the ignore-size flag check parses tmux versions", TermBridgeTests.testTheIgnoreSizeFlagCheckParsesVersions),
+        ("attach, type, resize, close — and the session survives", TermBridgeTests.testAttachTypeResizeCloseAndTheSessionSurvives),
+        ("attaching to a missing session exits", TermBridgeTests.testAttachToAMissingSessionExits),
     ]),
 
     suite("WebSocket — RFC 6455 framing for /stream and /term", WebSocketTests.self, [

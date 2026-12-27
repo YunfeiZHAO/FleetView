@@ -17,6 +17,9 @@ final class StreamHub {
     private var lastTag: String?
     private var lastStatus: [String: String] = [:]
     private var transcripts: [String: String] = [:]   // card id → transcript path, from the last tick
+    private var lastOutbox: DirStamp?                  // the file outbox (`/files`), from the baseline tick
+    private var lastPMInbox: FileStamp?                // the PM's inbox.jsonl, from the baseline tick
+    private var baselined = false
     private var ticking = false
 
     private final class Client {
@@ -33,6 +36,20 @@ final class StreamHub {
             guard let path, let a = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
             return FileStamp(size: (a[.size] as? NSNumber)?.uint64Value ?? 0,
                              mtime: (a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)
+        }
+    }
+
+    /// A directory's stamp: its mtime plus how many entries it holds, so a replaced file (same count)
+    /// still counts as a change. The outbox is write-once (`fleetview-send` adds `<id>.<ext>` beside
+    /// `<id>.json`), so the directory's own mtime moves on every handover.
+    private struct DirStamp: Equatable {
+        let mtime: TimeInterval
+        let count: Int
+        static func of(_ dir: URL) -> DirStamp? {
+            guard let a = try? FileManager.default.attributesOfItem(atPath: dir.path) else { return nil }
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+            return DirStamp(mtime: (a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0,
+                            count: names.count)
         }
     }
 
@@ -89,7 +106,7 @@ final class StreamHub {
         timer?.cancel(); timer = nil
         // A client that comes back later is told the state afresh; old baselines would ring for
         // every change made while nobody was listening.
-        lastTag = nil; lastStatus = [:]
+        lastTag = nil; lastStatus = [:]; lastOutbox = nil; lastPMInbox = nil; baselined = false
     }
 
     private struct Card: Sendable {
@@ -131,6 +148,21 @@ final class StreamHub {
         lastStatus = status
         transcripts = Dictionary(cards.compactMap { c in c.transcript.map { (c.id, $0) } }) { a, _ in a }
 
+        // The outbox (`/files`) and the PM's inbox, on the same tick: both are what the phone's Files
+        // and PM tabs poll, and both change rarely — a stat each, not a read. The first tick only
+        // sets the baseline (a client that connected mid-stream is not told about every file that
+        // ever landed), the same rule as the state tag's first sight.
+        if !baselined {
+            lastOutbox = DirStamp.of(FV.outboxDir)
+            lastPMInbox = FileStamp.of(PMPaths.inbox.path)
+            baselined = true
+        } else {
+            let outbox = DirStamp.of(FV.outboxDir)
+            if outbox != lastOutbox { lastOutbox = outbox; broadcast(StreamEvent(t: .files)) }
+            let inbox = FileStamp.of(PMPaths.inbox.path)
+            if inbox != lastPMInbox { lastPMInbox = inbox; broadcast(StreamEvent(t: .pm)) }
+        }
+
         for client in clients.values where !client.subs.isEmpty {
             for id in client.subs {
                 let now = FileStamp.of(transcripts[id])
@@ -146,4 +178,5 @@ final class StreamHub {
     private func broadcast(_ event: StreamEvent) {
         for c in clients.values { c.ws.send(json: event) }
     }
+
 }
