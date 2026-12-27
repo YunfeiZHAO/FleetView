@@ -1,3 +1,4 @@
+import FleetViewAudit
 import FleetViewClient
 import Foundation
 
@@ -197,6 +198,27 @@ final class Phase5WireTests: XCTestCase {
                 #"{"action":"reopened","ok":true}"#)
     }
 
+    /// The 409 restoreConversation answers for an ambiguous session id, through the typed re-encode
+    /// the /restore and /archive/restore routes now do: the `matches` list must survive it, because
+    /// `project-manager restore` reads err["matches"] to list the candidates — dropping it here was
+    /// the regression (the dict → RestoreReply conversion silently lost every key the type lacked).
+    func testRestoreReplyCarriesThe409MatchesByteForByte() throws {
+        let body: [String: Any] = ["error": "abc123de matches 2 conversations; give more of the id",
+                                   "matches": ["aaaa1111-bbbb", "cccc2222-dddd"]]
+        let reply = RestoreReply(jsonObject: body)
+        try pin(reply, #"{"error":"abc123de matches 2 conversations; give more of the id","matches":["aaaa1111-bbbb","cccc2222-dddd"]}"#)
+        // A project-manager-style reader gets the list back out of the wire bytes.
+        let read = try JSONDecoder().decode(RestoreReply.self, from: FleetWire.encode(reply))
+        XCTAssertEqual(read.matches, ["aaaa1111-bbbb", "cccc2222-dddd"])
+        XCTAssertEqual(read.error, "abc123de matches 2 conversations; give more of the id")
+        // And every other answer of those routes stays as it was — no `matches` key when there are none.
+        try pin(RestoreReply(jsonObject: ["error": "no such removed card"]), #"{"error":"no such removed card"}"#)
+        try pin(RestoreReply(ok: true, action: "created", id: "u1", name: "n", project: "p",
+                             agent: "claude", session: "s1", transcript: "/t.jsonl",
+                             resolvedFrom: "w1"),
+                #"{"action":"created","agent":"claude","id":"u1","name":"n","ok":true,"project":"p","resolvedFrom":"w1","session":"s1","transcript":"/t.jsonl"}"#)
+    }
+
     // MARK: - ntfy setting
 
     func testNtfySettingIsPinned() throws {
@@ -368,6 +390,38 @@ final class NtfyTests: XCTestCase {
         XCTAssertEqual(req.httpMethod, "POST")
         XCTAssertEqual(req.value(forHTTPHeaderField: "Title"), "FleetView · card1")
         XCTAssertEqual(String(decoding: req.httpBody ?? Data(), as: UTF8.self), "finished: done")
+    }
+
+    /// The /ntfy route mutates only on POST: a GET (anything not POST) changes nothing, so a
+    /// drive-by `<img src="http://mac:8080/ntfy?topic=…&server=https://evil">` cannot repoint the
+    /// hook. `NtfyRoute.mutation` is the rule the handler applies.
+    func testTheNtfyRouteMutatesOnlyOnPost() {
+        XCTAssertNil(NtfyRoute.mutation(method: "GET", query: ["topic": "t", "server": "https://evil.example"]))
+        XCTAssertNil(NtfyRoute.mutation(method: "HEAD", query: ["off": "1"]))
+        XCTAssertNil(NtfyRoute.mutation(method: "GET", query: ["off": "1"]))
+        XCTAssertNil(NtfyRoute.mutation(method: "POST", query: [:]), "a POST with no setting keys saves nothing")
+        XCTAssertEqual(NtfyRoute.mutation(method: "POST", query: ["topic": "alerts", "server": "https://n.example.com"]),
+                       NtfySetting(topic: "alerts", server: "https://n.example.com"))
+        XCTAssertEqual(NtfyRoute.mutation(method: "post", query: ["topic": "alerts"]),
+                       NtfySetting(topic: "alerts"), "the method is case-insensitive")
+        XCTAssertEqual(NtfyRoute.mutation(method: "POST", query: ["off": "1", "topic": "ignored"]), .init(),
+                       "off clears, and wins over topic")
+        XCTAssertEqual(NtfyRoute.mutation(method: "POST", query: ["topic": ""]), NtfySetting(topic: nil),
+                       "an empty topic clears the topic, keeping no server")
+    }
+
+    /// /ntfy is one of the POST-body-merge routes: the body's keys win over the query (body first,
+    /// per WebBodyParams), and a GET with the same merged params still mutates nothing.
+    func testTheNtfyBodyWinsOverTheQueryButOnlyOnPost() {
+        let merged = WebBodyParams.merged(query: ["topic": "from-query", "server": "https://query.example"],
+                                          body: Data(#"{"topic":"from-body"}"#.utf8))
+        XCTAssertEqual(NtfyRoute.mutation(method: "POST", query: merged),
+                       NtfySetting(topic: "from-body", server: "https://query.example"))
+        XCTAssertNil(NtfyRoute.mutation(method: "GET", query: merged))
+        // An unusable body leaves the query standing — the GET-report shape is untouched.
+        let query = ["topic": "from-query"]
+        XCTAssertEqual(WebBodyParams.merged(query: query, body: Data()), query)
+        XCTAssertNil(NtfyRoute.mutation(method: "GET", query: query))
     }
 
     /// A non-2xx is a failure to `done`, not a throw into the hub.

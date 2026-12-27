@@ -357,6 +357,7 @@ let suites: [(String, [Test])] = [
     suite("TermBridge — /term's PTY bridge on a scratch socket", TermBridgeTests.self, [
         ("the attach argv is pinned", TermBridgeTests.testAttachArgs),
         ("the ignore-size flag check parses tmux versions", TermBridgeTests.testTheIgnoreSizeFlagCheckParsesVersions),
+        ("the tmux -V probe is cached per path", TermBridgeTests.testTheVersionProbeIsCachedPerPath),
         ("attach, type, resize, close — and the session survives", TermBridgeTests.testAttachTypeResizeCloseAndTheSessionSurvives),
         ("attaching to a missing session exits", TermBridgeTests.testAttachToAMissingSessionExits),
     ]),
@@ -364,6 +365,7 @@ let suites: [(String, [Test])] = [
     suite("WebSocket — RFC 6455 framing for /stream and /term", WebSocketTests.self, [
         ("the accept key matches the RFC", WebSocketTests.testAcceptKeyMatchesTheRFC),
         ("upgrade headers are recognised", WebSocketTests.testUpgradeHeadersAreRecognised),
+        ("an Origin must match the Host when present", WebSocketTests.testOriginMustMatchTheHostWhenPresent),
         ("the RFC's example frames", WebSocketTests.testRFCExampleFrames),
         ("every length encoding, and bytes one at a time", WebSocketTests.testLengthsAcrossTheirEncodingsAndBytesArrivingOneAtATime),
         ("control frames interleave with fragments", WebSocketTests.testControlFramesInterleaveWithFragments),
@@ -397,6 +399,7 @@ let suites: [(String, [Test])] = [
         ("RepoReport is pinned", Phase5WireTests.testRepoReportIsPinned),
         ("ArchiveRow is pinned", Phase5WireTests.testArchiveRowIsPinned),
         ("RestoreReply is pinned", Phase5WireTests.testRestoreReplyIsPinned),
+        ("RestoreReply carries the 409 matches byte for byte", Phase5WireTests.testRestoreReplyCarriesThe409MatchesByteForByte),
         ("NtfySetting is pinned", Phase5WireTests.testNtfySettingIsPinned),
         ("a real state.json copy decodes with ntfy absent", Phase5WireTests.testARealStateCopyDecodesWithNtfyAbsent),
         ("a real archive.json has the keys the route reads", Phase5WireTests.testARealArchiveFileHasTheKeysTheRouteReads),
@@ -411,6 +414,8 @@ let suites: [(String, [Test])] = [
         ("post when off sends nothing", NtfyTests.testPostWhenOffSendsNothing),
         ("post hits the topic with the event", NtfyTests.testPostHitsTheTopicWithTheEvent),
         ("a non-2xx is reported to done", NtfyTests.testANon2xxIsReportedToDone),
+        ("the /ntfy route mutates only on POST", NtfyTests.testTheNtfyRouteMutatesOnlyOnPost),
+        ("the /ntfy body wins over the query but only on POST", NtfyTests.testTheNtfyBodyWinsOverTheQueryButOnlyOnPost),
     ]),
 
     suite("Phase-5 API — typed calls over the stub server", Phase5APITests.self, [

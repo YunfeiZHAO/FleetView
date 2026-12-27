@@ -25,7 +25,8 @@ public struct ArchiveRow: Codable, Sendable, Equatable, Identifiable {
 
 /// What `/archive/restore?id=` and `/restore?sid=` answer (restoreConversation): `ok` with what was
 /// done — `action` is one of "already_open", "reopened", "restored", "created" — and the card that
-/// came back, or just `error`.
+/// came back, or just `error`, or on a 409 `error` with `matches`: the session ids the given prefix
+/// matched, which `project-manager restore` lists.
 public struct RestoreReply: Codable, Sendable, Equatable {
     public let ok: Bool?
     /// "already_open" | "reopened" | "restored" | "created"
@@ -40,13 +41,16 @@ public struct RestoreReply: Codable, Sendable, Equatable {
     /// Set when a worker rollout was resolved to its main line.
     public let resolvedFrom: String?
     public let error: String?
+    /// On a 409, the candidate session ids an ambiguous prefix matched (up to 10).
+    public let matches: [String]?
 
     public init(ok: Bool? = nil, action: String? = nil, id: String? = nil, name: String? = nil,
                 project: String? = nil, agent: String? = nil, session: String? = nil,
-                transcript: String? = nil, resolvedFrom: String? = nil, error: String? = nil) {
+                transcript: String? = nil, resolvedFrom: String? = nil, error: String? = nil,
+                matches: [String]? = nil) {
         self.ok = ok; self.action = action; self.id = id; self.name = name; self.project = project
         self.agent = agent; self.session = session; self.transcript = transcript
-        self.resolvedFrom = resolvedFrom; self.error = error
+        self.resolvedFrom = resolvedFrom; self.error = error; self.matches = matches
     }
 
     /// From the `[String: Any]` the restore paths build internally, so those routes can answer

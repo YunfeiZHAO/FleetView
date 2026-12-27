@@ -68,8 +68,8 @@ final class AppState: ObservableObject {
     /// means off, which is also what every state.json written before this field existed decodes to.
     @Published var ntfy: NtfySetting = .init()
 
-    /// Set the ntfy hook from the `/ntfy` route (`?topic=&server=`, `?off=1` to clear) and persist
-    /// it — a setting changed over the wire must survive a relaunch like any other.
+    /// Set the ntfy hook from the `/ntfy` route (POST `?topic=&server=`, `?off=1` to clear) and
+    /// persist it — a setting changed over the wire must survive a relaunch like any other.
     func setNtfy(_ new: NtfySetting) {
         ntfy = new
         save()
@@ -2663,7 +2663,9 @@ final class AppState: ObservableObject {
     var webDashboardURL: String? { webDashboardAddresses.first?.url }
 
     /// Route a web request to (httpStatus, contentType, body). Called on the main actor by WebServer.
-    func webResponse(path: String, query: [String: String]) -> (String, String, Data) {
+    /// `method` is the request's HTTP method ("GET" when unknown); the routes that mutate only on
+    /// POST read it (see `/ntfy`).
+    func webResponse(path: String, query: [String: String], method: String = "GET") -> (String, String, Data) {
         if path == "/manager" || path.hasPrefix("/manager/") { return pm.webResponse(path: path, query: query) }
         switch path {
         case "/", "/index.html":
@@ -2873,13 +2875,13 @@ final class AppState: ObservableObject {
             let (status, body) = restoreConversation(query["sid"] ?? "")
             return (status, "application/json", FleetWire.encode(RestoreReply(jsonObject: body)))
         case "/ntfy":
-            // The ntfy hook (see `AppState.ntfy`): `?topic=&server=` sets it, `?off=1` clears it,
-            // a bare GET answers what it is. Answered with `NtfyState` (FleetViewClient).
-            if query["off"] == "1" {
-                setNtfy(.init())
-            } else if let topic = query["topic"] {
-                setNtfy(NtfySetting(topic: topic.isEmpty ? nil : topic, server: query["server"]))
-            }
+            // The ntfy hook (see `AppState.ntfy`): POST `?topic=&server=` sets it, `?off=1` clears
+            // it (the POST body's keys merge into the query, body wins — WebBodyParams, like
+            // /type), and any other method only reports what it is. A mutation must not be
+            // GET-settable: a drive-by `<img src="http://mac:8080/ntfy?topic=…&server=https://evil">`
+            // would otherwise repoint the hook, and the hub would then POST card names and
+            // prompts to that server. Answered with `NtfyState` (FleetViewClient).
+            if let next = NtfyRoute.mutation(method: method, query: query) { setNtfy(next) }
             return ("200 OK", "application/json", FleetWire.encode(NtfyState(ok: true, ntfy: ntfy)))
         case "/geo":
             // The page's location report — a fix, a refusal, or "insecure context". WebAudit logs it

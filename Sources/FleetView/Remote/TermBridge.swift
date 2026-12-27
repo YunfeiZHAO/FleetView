@@ -66,7 +66,28 @@ public final class TermBridge: @unchecked Sendable {
     /// resizes, which is annoying, not broken). Verified on the installed tmux 3.8, whose man page
     /// lists `ignore-size` under `attach -f flags`: "the client does not affect the size of other
     /// clients".
+    ///
+    /// The probe is a synchronous `Process` on the caller's queue — the server's connection queue on
+    /// every /term attach — so its verdict is cached per binary path: one `tmux -V` per tmux per
+    /// run of the app, not one per attach. A path whose output cannot be parsed caches `false`,
+    /// which omits the flag exactly as an unprobed path would; a tmux upgraded under a long-lived
+    /// app keeps the old verdict until relaunch, which errs the same safe way.
     public static func supportsIgnoreSizeFlag(_ tmuxPath: String) -> Bool {
+        probeLock.lock()
+        if let cached = probeCache[tmuxPath] { probeLock.unlock(); return cached }
+        probeLock.unlock()
+        let verdict = probeVersion(tmuxPath)
+        probeLock.lock()
+        probeCache[tmuxPath] = verdict
+        probeLock.unlock()
+        return verdict
+    }
+
+    private static let probeLock = NSLock()
+    private static var probeCache: [String: Bool] = [:]
+
+    /// The uncached probe: run `tmux -V` and parse it.
+    private static func probeVersion(_ tmuxPath: String) -> Bool {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: tmuxPath)
         p.arguments = ["-V"]

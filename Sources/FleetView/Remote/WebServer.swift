@@ -175,8 +175,9 @@ final class WebServer {
         // The mutation routes also take a POST JSON body whose keys merge into the params — the body
         // wins when both name a key (WebBodyParams.merged). GET carries no body, so the web page and
         // the CLI are answered exactly as before; this is what lets the app keep a prompt out of the
-        // URL, where it would land in every log the URL passes through.
-        if path == "/type" || path == "/key" || path == "/action" {
+        // URL, where it would land in every log the URL passes through. `/ntfy` is here so its POST
+        // can carry the topic/server in a body — and its mutations stay POST-only in the handler.
+        if path == "/type" || path == "/key" || path == "/action" || path == "/ntfy" {
             params = WebBodyParams.merged(query: params, body: body)
         }
         let client = Self.clientAddress(conn)
@@ -232,7 +233,7 @@ final class WebServer {
                 // Everything this request provokes — including state changes in handlers that know
                 // nothing about logging — is attributed to this browser, at this address.
                 let (status, type, body) = AuditContext.with(scope.actor, trace: scope.trace) {
-                    app.webResponse(path: path, query: params)
+                    app.webResponse(path: path, query: params, method: request?.method ?? "GET")
                 }
                 WebAudit.shared.finish(scope, status: status, bytes: body.count, query: params)
                 // The page is 390 KB and changes only with a build or the Mac's colours: kept by the
@@ -296,6 +297,17 @@ final class WebServer {
             send(conn, status: "426 Upgrade Required", type: "text/plain", body: Data("WebSocket only".utf8))
             return
         }
+        // Cross-site WebSocket hijacking: any website can ask for this upgrade, and without an
+        // Origin check it would get the doorbell. A request carrying an Origin must be
+        // same-origin with the Host it asked for; one without Origin (the app, curl, the CLI)
+        // is allowed. Refused before any handshake bytes go out.
+        guard WebSocketCodec.checkOrigin(head.headers["origin"], host: head.headers["host"]) else {
+            WebAudit.shared.finish(scope, status: "403 Forbidden", bytes: 0, query: head.query,
+                                   facts: ["ws.origin": .string(head.headers["origin"] ?? "")])
+            send(conn, status: "403 Forbidden", type: "text/plain",
+                 body: Data("cross-origin WebSocket refused".utf8))
+            return
+        }
         let leftover = HTTPReply.take(conn)?.leftover ?? Data()
         WebAudit.shared.finish(scope, status: "101 Switching Protocols", bytes: 0, query: head.query)
         let machine = WebSnapshot.Machine.current(port: port)
@@ -324,6 +336,12 @@ final class WebServer {
         }
         guard let head, let key = head.headers["sec-websocket-key"], WebSocketCodec.isUpgrade(head.headers) else {
             refuse("426 Upgrade Required", Data("WebSocket only".utf8)); return
+        }
+        // Same Origin rule as /stream: a page on any other origin must not be able to drive a
+        // terminal through ws://<mac>:8080/term?id=…. No Origin (the app, curl, the CLI) stays allowed.
+        guard WebSocketCodec.checkOrigin(head.headers["origin"], host: head.headers["host"]) else {
+            refuse("403 Forbidden", Data(#"{"error":"cross-origin WebSocket refused"}"#.utf8),
+                   facts: ["ws.origin": .string(head.headers["origin"] ?? "")]); return
         }
         guard let s = query["id"], let id = UUID(uuidString: s) else {
             refuse("400 Bad Request", Data(#"{"error":"bad id"}"#.utf8)); return

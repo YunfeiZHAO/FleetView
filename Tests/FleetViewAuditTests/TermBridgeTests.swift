@@ -100,6 +100,37 @@ final class TermBridgeTests: XCTestCase {
         if let tmux { XCTAssertTrue(TermBridge.supportsIgnoreSizeFlag(tmux)) }
     }
 
+    func testTheVersionProbeIsCachedPerPath() throws {
+        // A fake tmux that records every invocation: the verdict is probed once per binary path,
+        // not once per /term attach — the probe is a synchronous Process on the server's
+        // connection queue, which is what the cache is for.
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("fv-tmux-cache-\(ProcessInfo.processInfo.processIdentifier)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func countingFake(_ name: String, _ versionLine: String) -> (path: String, countFile: URL) {
+            let countFile = dir.appendingPathComponent("\(name).count")
+            let path = dir.appendingPathComponent(name).path
+            try! ("#!/bin/sh\necho x >> '\(countFile.path)'\necho '\(versionLine)'\n")
+                .write(toFile: path, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+            return (path, countFile)
+        }
+        func probes(_ countFile: URL) -> Int {
+            ((try? String(contentsOf: countFile, encoding: .utf8)) ?? "").split(separator: "\n").count
+        }
+        let a = countingFake("a", "tmux 3.8")
+        XCTAssertTrue(TermBridge.supportsIgnoreSizeFlag(a.path))
+        XCTAssertTrue(TermBridge.supportsIgnoreSizeFlag(a.path))
+        XCTAssertTrue(TermBridge.supportsIgnoreSizeFlag(a.path))
+        XCTAssertEqual(probes(a.countFile), 1, "the same path is probed once, however often it is asked")
+        let b = countingFake("b", "tmux 3.1a")
+        XCTAssertFalse(TermBridge.supportsIgnoreSizeFlag(b.path))
+        XCTAssertFalse(TermBridge.supportsIgnoreSizeFlag(b.path))
+        XCTAssertEqual(probes(b.countFile), 1, "each path gets its own probe, and its own verdict")
+        XCTAssertEqual(probes(a.countFile), 1)
+    }
+
     // MARK: - Against a scratch socket
 
     /// Spawn a scratch session, attach through the bridge, type into it, resize it, prove a second
