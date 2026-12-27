@@ -392,36 +392,62 @@ final class NtfyTests: XCTestCase {
         XCTAssertEqual(String(decoding: req.httpBody ?? Data(), as: UTF8.self), "finished: done")
     }
 
-    /// The /ntfy route mutates only on POST: a GET (anything not POST) changes nothing, so a
-    /// drive-by `<img src="http://mac:8080/ntfy?topic=…&server=https://evil">` cannot repoint the
-    /// hook. `NtfyRoute.mutation` is the rule the handler applies.
+    /// The /ntfy route mutates only on POST, and only from the body: a GET (anything not POST)
+    /// changes nothing, so a drive-by `<img src="http://mac:8080/ntfy?topic=…&server=https://evil">`
+    /// cannot repoint the hook. `NtfyRoute.mutation` is the rule the handler applies, handed the
+    /// body's own keys (WebBodyParams.bodyParams).
     func testTheNtfyRouteMutatesOnlyOnPost() {
-        XCTAssertNil(NtfyRoute.mutation(method: "GET", query: ["topic": "t", "server": "https://evil.example"]))
-        XCTAssertNil(NtfyRoute.mutation(method: "HEAD", query: ["off": "1"]))
-        XCTAssertNil(NtfyRoute.mutation(method: "GET", query: ["off": "1"]))
-        XCTAssertNil(NtfyRoute.mutation(method: "POST", query: [:]), "a POST with no setting keys saves nothing")
-        XCTAssertEqual(NtfyRoute.mutation(method: "POST", query: ["topic": "alerts", "server": "https://n.example.com"]),
+        XCTAssertNil(NtfyRoute.mutation(method: "GET", body: ["topic": "t", "server": "https://evil.example"]))
+        XCTAssertNil(NtfyRoute.mutation(method: "HEAD", body: ["off": "1"]))
+        XCTAssertNil(NtfyRoute.mutation(method: "GET", body: ["off": "1"]))
+        XCTAssertNil(NtfyRoute.mutation(method: "POST", body: [:]), "a POST with no setting keys saves nothing")
+        XCTAssertEqual(NtfyRoute.mutation(method: "POST", body: ["topic": "alerts", "server": "https://n.example.com"]),
                        NtfySetting(topic: "alerts", server: "https://n.example.com"))
-        XCTAssertEqual(NtfyRoute.mutation(method: "post", query: ["topic": "alerts"]),
+        XCTAssertEqual(NtfyRoute.mutation(method: "post", body: ["topic": "alerts"]),
                        NtfySetting(topic: "alerts"), "the method is case-insensitive")
-        XCTAssertEqual(NtfyRoute.mutation(method: "POST", query: ["off": "1", "topic": "ignored"]), .init(),
+        XCTAssertEqual(NtfyRoute.mutation(method: "POST", body: ["off": "1", "topic": "ignored"]), .init(),
                        "off clears, and wins over topic")
-        XCTAssertEqual(NtfyRoute.mutation(method: "POST", query: ["topic": ""]), NtfySetting(topic: nil),
+        XCTAssertEqual(NtfyRoute.mutation(method: "POST", body: ["topic": ""]), NtfySetting(topic: nil),
                        "an empty topic clears the topic, keeping no server")
     }
 
-    /// /ntfy is one of the POST-body-merge routes: the body's keys win over the query (body first,
-    /// per WebBodyParams), and a GET with the same merged params still mutates nothing.
+    /// A POST whose mutation keys are only in the query string — what a cross-site HTML form can
+    /// produce (`<form method=post action="http://mac:8080/ntfy?topic=evil&server=https://evil">`)
+    /// — mutates nothing: the server keeps the body's keys apart (WebBodyParams.bodyParams, which
+    /// /ntfy no longer merges into the query) and the route's rule reads only those.
+    func testTheNtfyRouteIgnoresQueryOnlyPostKeys() {
+        // The body a form POST actually sends is empty, or form-urlencoded — not a JSON object,
+        // so it yields no body keys either way.
+        XCTAssertEqual(WebBodyParams.bodyParams(Data()), [:])
+        XCTAssertEqual(WebBodyParams.bodyParams(Data("topic=evil&server=https://evil.example".utf8)), [:])
+        XCTAssertNil(NtfyRoute.mutation(method: "POST", body: WebBodyParams.bodyParams(Data())),
+                       "keys in the query alone never mutate, however the POST arrives")
+        XCTAssertNil(NtfyRoute.mutation(method: "POST", body: WebBodyParams.bodyParams(Data("topic=evil".utf8))))
+        // The same keys in a JSON body DO mutate.
+        let body = WebBodyParams.bodyParams(Data(#"{"topic":"alerts","server":"https://n.example.com"}"#.utf8))
+        XCTAssertEqual(body, ["topic": "alerts", "server": "https://n.example.com"])
+        XCTAssertEqual(NtfyRoute.mutation(method: "POST", body: body),
+                       NtfySetting(topic: "alerts", server: "https://n.example.com"))
+        XCTAssertNil(NtfyRoute.mutation(method: "GET", body: body))
+    }
+
+    /// The body's keys are the only ones that count, and when both channels name a key the body's
+    /// value is what lands; a key the body does not name is not taken from the query either
+    /// (a form POST controls the query, so it must not smuggle `server` in), and a GET with body
+    /// keys still mutates nothing.
     func testTheNtfyBodyWinsOverTheQueryButOnlyOnPost() {
-        let merged = WebBodyParams.merged(query: ["topic": "from-query", "server": "https://query.example"],
-                                          body: Data(#"{"topic":"from-body"}"#.utf8))
-        XCTAssertEqual(NtfyRoute.mutation(method: "POST", query: merged),
-                       NtfySetting(topic: "from-body", server: "https://query.example"))
-        XCTAssertNil(NtfyRoute.mutation(method: "GET", query: merged))
+        let query = ["topic": "from-query", "server": "https://query.example"]
+        let body = WebBodyParams.bodyParams(Data(#"{"topic":"from-body"}"#.utf8))
+        XCTAssertEqual(NtfyRoute.mutation(method: "POST", body: body), NtfySetting(topic: "from-body"),
+                       "the body's topic wins; the query's server is not consulted")
+        let both = WebBodyParams.bodyParams(Data(#"{"topic":"from-body","server":"https://body.example"}"#.utf8))
+        XCTAssertEqual(NtfyRoute.mutation(method: "POST", body: both),
+                       NtfySetting(topic: "from-body", server: "https://body.example"),
+                       "the body wins for every key it names")
+        XCTAssertNil(NtfyRoute.mutation(method: "GET", body: both))
         // An unusable body leaves the query standing — the GET-report shape is untouched.
-        let query = ["topic": "from-query"]
         XCTAssertEqual(WebBodyParams.merged(query: query, body: Data()), query)
-        XCTAssertNil(NtfyRoute.mutation(method: "GET", query: query))
+        XCTAssertEqual(WebBodyParams.bodyParams(Data()), [:])
     }
 
     /// A non-2xx is a failure to `done`, not a throw into the hub.

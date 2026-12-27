@@ -175,9 +175,12 @@ final class WebServer {
         // The mutation routes also take a POST JSON body whose keys merge into the params — the body
         // wins when both name a key (WebBodyParams.merged). GET carries no body, so the web page and
         // the CLI are answered exactly as before; this is what lets the app keep a prompt out of the
-        // URL, where it would land in every log the URL passes through. `/ntfy` is here so its POST
-        // can carry the topic/server in a body — and its mutations stay POST-only in the handler.
-        if path == "/type" || path == "/key" || path == "/action" || path == "/ntfy" {
+        // URL, where it would land in every log the URL passes through. `/ntfy` is NOT merged: its
+        // topic=/server=/off= are honored from the body only — a cross-site HTML form POST can put
+        // them in the action URL's query string — so the body's own keys travel beside the query
+        // (WebBodyParams.bodyParams) and the handler's rule reads just those (NtfyRoute.mutation).
+        let ntfyBody = path == "/ntfy" ? WebBodyParams.bodyParams(body) : nil
+        if path == "/type" || path == "/key" || path == "/action" {
             params = WebBodyParams.merged(query: params, body: body)
         }
         let client = Self.clientAddress(conn)
@@ -233,7 +236,8 @@ final class WebServer {
                 // Everything this request provokes — including state changes in handlers that know
                 // nothing about logging — is attributed to this browser, at this address.
                 let (status, type, body) = AuditContext.with(scope.actor, trace: scope.trace) {
-                    app.webResponse(path: path, query: params, method: request?.method ?? "GET")
+                    app.webResponse(path: path, query: params, method: request?.method ?? "GET",
+                                    bodyParams: ntfyBody)
                 }
                 WebAudit.shared.finish(scope, status: status, bytes: body.count, query: params)
                 // The page is 390 KB and changes only with a build or the Mac's colours: kept by the
@@ -350,43 +354,54 @@ final class WebServer {
         let rows = min(200, max(4, Int(query["rows"] ?? "") ?? 24))
         let takeover = query["takeover"] == "1"
         DispatchQueue.main.async { [weak self] in
-            guard let self, let app = self.app, let tmuxPath = app.remote.tmuxPath else {
+            guard let self, let app = self.app else {
                 refuse("503 Service Unavailable", Data(#"{"error":"no tmux"}"#.utf8)); return
             }
-            // A dead session would make the attach exit at once; say so before upgrading.
-            guard app.remote.sessionExists(id) else {
-                refuse("404 Not Found", Data(#"{"error":"no such session"}"#.utf8),
-                       facts: ["term.id": .string(id.uuidString)])
-                return
-            }
-            let session = RemoteServer.sessionName(for: id)
-            let leftover = HTTPReply.take(conn)?.leftover ?? Data()
-            WebAudit.shared.finish(scope, status: "101 Switching Protocols", bytes: 0, query: head.query,
-                                   facts: ["term.id": .string(id.uuidString),
-                                           "term.session": .string(session),
-                                           "term.takeover": .bool(takeover)])
-            conn.send(content: WebSocketCodec.handshakeResponse(key: key), completion: .contentProcessed { error in
-                guard error == nil else { conn.cancel(); return }
-                self.queue.async {
-                    let ws = WebSocketConnection(conn: conn, queue: self.queue)
-                    let bridge = TermBridge(tmuxPath: tmuxPath, socket: RemoteServer.socket, session: session,
-                                            takeover: takeover,
-                                            onOutput: { data in ws.send(binary: data) },
-                                            onExit: { _ in ws.close(code: 1000, reason: "tmux exited") })
-                    ws.onBinary = { data in bridge.write(data) }
-                    ws.onText = { text in
-                        guard let c = try? JSONDecoder().decode(TermControl.self, from: Data(text.utf8)),
-                              c.t == .resize, let cols = c.cols, let rows = c.rows else { return }
-                        bridge.resize(cols: cols, rows: rows)
-                    }
-                    ws.onClose = { bridge.close() }
-                    if bridge.start(cols: cols, rows: rows) {
-                        ws.start(leftover: leftover)
-                    } else {
-                        ws.close(code: 1011, reason: "could not attach")
-                    }
+            // `app.remote.tmuxPath` is the only main-actor read here. Everything after — the
+            // has-session probe (a synchronous tmux spawn, one per attach), the handshake, the PTY
+            // bridge — runs on the server's queue, so a wedged tmux can never sit on the main
+            // thread; the probe itself is capped at tmuxTimeout (RemoteServer.sessionExists).
+            let tmuxPath = app.remote.tmuxPath
+            self.queue.async { [weak self] in
+                guard let self else { conn.cancel(); return }
+                guard let tmuxPath else {
+                    refuse("503 Service Unavailable", Data(#"{"error":"no tmux"}"#.utf8)); return
                 }
-            })
+                // A dead session would make the attach exit at once; say so before upgrading.
+                guard RemoteServer.sessionExists(tmuxPath: tmuxPath, id: id) else {
+                    refuse("404 Not Found", Data(#"{"error":"no such session"}"#.utf8),
+                           facts: ["term.id": .string(id.uuidString)])
+                    return
+                }
+                let session = RemoteServer.sessionName(for: id)
+                let leftover = HTTPReply.take(conn)?.leftover ?? Data()
+                WebAudit.shared.finish(scope, status: "101 Switching Protocols", bytes: 0, query: head.query,
+                                       facts: ["term.id": .string(id.uuidString),
+                                               "term.session": .string(session),
+                                               "term.takeover": .bool(takeover)])
+                conn.send(content: WebSocketCodec.handshakeResponse(key: key), completion: .contentProcessed { error in
+                    guard error == nil else { conn.cancel(); return }
+                    self.queue.async {
+                        let ws = WebSocketConnection(conn: conn, queue: self.queue)
+                        let bridge = TermBridge(tmuxPath: tmuxPath, socket: RemoteServer.socket, session: session,
+                                                takeover: takeover,
+                                                onOutput: { data in ws.send(binary: data) },
+                                                onExit: { _ in ws.close(code: 1000, reason: "tmux exited") })
+                        ws.onBinary = { data in bridge.write(data) }
+                        ws.onText = { text in
+                            guard let c = try? JSONDecoder().decode(TermControl.self, from: Data(text.utf8)),
+                                  c.t == .resize, let cols = c.cols, let rows = c.rows else { return }
+                            bridge.resize(cols: cols, rows: rows)
+                        }
+                        ws.onClose = { bridge.close() }
+                        if bridge.start(cols: cols, rows: rows) {
+                            ws.start(leftover: leftover)
+                        } else {
+                            ws.close(code: 1011, reason: "could not attach")
+                        }
+                    }
+                })
+            }
         }
     }
 

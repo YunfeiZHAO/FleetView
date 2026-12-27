@@ -352,6 +352,7 @@ let suites: [(String, [Test])] = [
         ("an unusable body is nil", PostBodyTests.testAnUnusableBodyIsNil),
         ("the body wins over the query", PostBodyTests.testTheBodyWinsOverTheQuery),
         ("an unusable body leaves the query exactly as it was", PostBodyTests.testAnUnusableBodyLeavesTheQueryExactlyAsItWas),
+        ("the bodyParams view is the body alone", PostBodyTests.testTheBodyParamsViewIsTheBodyAlone),
     ]),
 
     suite("TermBridge — /term's PTY bridge on a scratch socket", TermBridgeTests.self, [
@@ -415,6 +416,7 @@ let suites: [(String, [Test])] = [
         ("post hits the topic with the event", NtfyTests.testPostHitsTheTopicWithTheEvent),
         ("a non-2xx is reported to done", NtfyTests.testANon2xxIsReportedToDone),
         ("the /ntfy route mutates only on POST", NtfyTests.testTheNtfyRouteMutatesOnlyOnPost),
+        ("the /ntfy route ignores query-only POST keys", NtfyTests.testTheNtfyRouteIgnoresQueryOnlyPostKeys),
         ("the /ntfy body wins over the query but only on POST", NtfyTests.testTheNtfyBodyWinsOverTheQueryButOnlyOnPost),
     ]),
 

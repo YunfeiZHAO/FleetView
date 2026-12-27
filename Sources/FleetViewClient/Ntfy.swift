@@ -40,7 +40,8 @@ public struct NtfySetting: Codable, Sendable, Equatable {
     }
 }
 
-/// `GET /ntfy` — what the route answers: `ok`, and the setting as it now stands.
+/// `/ntfy` — what the route answers on every request (GET reports, POST may set): `ok`, and the
+/// setting as it now stands.
 public struct NtfyState: Codable, Sendable, Equatable {
     public let ok: Bool
     public let ntfy: NtfySetting?
@@ -50,19 +51,21 @@ public struct NtfyState: Codable, Sendable, Equatable {
 /// The `/ntfy` route's mutation rule, as a pure function so it is pinned by tests: what setting a
 /// request leaves behind, or nil when the request changes nothing.
 ///
-/// Mutations are POST-only. The route used to apply `?topic=&server=&off=1` for any method, which
-/// made it GET-settable — and a GET is what a drive-by page can make the Mac issue
-/// (`<img src="http://mac:8080/ntfy?topic=…&server=https://evil">`), repointing the hook so the
-/// hub would then POST card names and prompts to that server. A GET (or any non-POST) only
-/// reports the current setting, which is what the route answers either way. The POST body's keys
-/// are merged into the query by the server (WebBodyParams — the body wins), so `query` here is
-/// already the merged params.
+/// Mutations are POST-only and body-only: `topic`/`server`/`off` count only when they arrive in
+/// the POST's JSON body, never in the query string. A GET is what a drive-by page can make the
+/// Mac issue (`<img src="http://mac:8080/ntfy?topic=…&server=https://evil">`), and a cross-site
+/// HTML form can put the same keys in a POST's action URL (`<form method=post
+/// action="http://mac:8080/ntfy?topic=evil&server=https://evil">`) — either one in the query
+/// would repoint the hook, and the hub would then POST card names and prompts to that server.
+/// So the server hands this rule only the body's own keys (WebBodyParams.bodyParams, kept apart
+/// from the query); a GET, or a POST with the keys only in the query, changes nothing, and every
+/// request is answered with the current `NtfyState` either way.
 public enum NtfyRoute {
-    public static func mutation(method: String, query: [String: String]) -> NtfySetting? {
+    public static func mutation(method: String, body: [String: String]) -> NtfySetting? {
         guard method.uppercased() == "POST" else { return nil }
-        if query["off"] == "1" { return .init() }
-        if let topic = query["topic"] {
-            return NtfySetting(topic: topic.isEmpty ? nil : topic, server: query["server"])
+        if body["off"] == "1" { return .init() }
+        if let topic = body["topic"] {
+            return NtfySetting(topic: topic.isEmpty ? nil : topic, server: body["server"])
         }
         return nil
     }

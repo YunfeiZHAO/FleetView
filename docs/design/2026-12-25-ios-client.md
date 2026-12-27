@@ -369,9 +369,12 @@ fails at SwiftTerm even on an untouched tree. Installed on 2026-12-25; the full 
   stays a raw passthrough — its meta is written by the external `fleetview-send`, so its ETag must
   stay over the raw bytes.
 - ntfy (opt-in, off by default): an Optional `ntfy: {topic, server?}` field in `state.json`
-  (absent = off), set over `GET /ntfy?topic=&server=` / `?off=1`, and posted from the `StreamHub`
-  `attn` path — so it works headless — fire-and-forget with its own queue and timeouts. Tested
-  against a copy of a real `state.json` and a stub HTTP server; no third-party calls in tests.
+  (absent = off), set over `POST /ntfy` with a JSON body (`{"topic":…,"server":…}`, `{"off":"1"}`
+  to clear; `GET /ntfy` only reports the setting — the keys are honored from the body alone, so a
+  cross-site form POST with them in the action URL's query string cannot repoint the hook), and
+  posted from the `StreamHub` `attn` path — so it works headless — fire-and-forget with its own
+  queue and timeouts. Tested against a copy of a real `state.json` and a stub HTTP server; no
+  third-party calls in tests.
 - App: PM tab (chat + side threads via `/manager/thread`, `/manager/ask`), Files tab (outbox with
   Quick Look/share + `/browse` project browser + markdown editing with `/save`'s version check and
   409 conflict), card More tab (agent triggers, commits + uncommitted files, files under the card's

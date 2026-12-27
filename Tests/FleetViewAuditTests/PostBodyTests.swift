@@ -3,7 +3,8 @@ import Foundation
 
 /// A POST JSON body as query-shaped params (`WebBodyParams`), the merge the server applies to
 /// /type, /key and /action: the body wins over the query, and a GET (no body) is exactly what it
-/// always was.
+/// always was. `/ntfy` instead reads `bodyParams` — the body's keys alone — so a key in the query
+/// string never counts there.
 final class PostBodyTests: XCTestCase {
 
     func testStringsPassThroughAsTheyAre() {
@@ -51,5 +52,16 @@ final class PostBodyTests: XCTestCase {
         let query = ["id": "abc", "text": "hello", "enter": "1"]
         XCTAssertEqual(WebBodyParams.merged(query: query, body: Data()), query)
         XCTAssertEqual(WebBodyParams.merged(query: query, body: Data(#"not json"#.utf8)), query)
+    }
+
+    func testTheBodyParamsViewIsTheBodyAlone() {
+        // What /ntfy's rule reads: the body's keys without the query's, so a key in the query
+        // alone (a cross-site form's action URL) can never mutate. Empty without a usable body,
+        // which is exactly a GET.
+        XCTAssertEqual(WebBodyParams.bodyParams(Data(#"{"topic":"t","server":"https://n.example"}"#.utf8)),
+                       ["topic": "t", "server": "https://n.example"])
+        XCTAssertEqual(WebBodyParams.bodyParams(Data()), [:], "no body ⇒ no body keys, like a GET")
+        XCTAssertEqual(WebBodyParams.bodyParams(Data(#"not json"#.utf8)), [:])
+        XCTAssertEqual(WebBodyParams.bodyParams(Data(#"[1,2]"#.utf8)), [:])
     }
 }

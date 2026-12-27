@@ -129,7 +129,8 @@ public struct HTTPRequestHead: Equatable, Sendable {
     }
 }
 
-/// A POST body as query-shaped params, for the routes that accept one (`/type`, `/key`, `/action`).
+/// A POST body as query-shaped params, for the routes that accept one (`/type`, `/key`, `/action`;
+/// `/ntfy` reads the body's keys alone — see `bodyParams`).
 ///
 /// The app sends mutations as `POST` with a JSON body instead of a GET with the payload in the
 /// query string — a prompt is text that lands in every log the URL passes through. The server
@@ -169,6 +170,14 @@ public enum WebBodyParams {
     public static func merged(query: [String: String], body: Data) -> [String: String] {
         guard let fromBody = params(body) else { return query }
         return query.merging(fromBody) { _, body in body }
+    }
+
+    /// The body's keys as their own param set, without the query's — the view for a route whose
+    /// keys only count when they arrive in the body (`/ntfy`'s `topic`/`server`/`off`: a cross-site
+    /// HTML form POST controls the query string of its action URL, so those keys must not be
+    /// honored from there). Empty when there is no usable body, which is exactly a GET.
+    public static func bodyParams(_ body: Data) -> [String: String] {
+        params(body) ?? [:]
     }
 }
 
