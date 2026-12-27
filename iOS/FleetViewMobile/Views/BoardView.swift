@@ -5,9 +5,8 @@ import SwiftUI
 struct BoardView: View {
     @Environment(Fleet.self) private var fleet
     let board: BoardStore
-    @State private var showSettings = false
     @State private var pairing = false
-    @State private var selected: WebSnapshot.Term?
+    @State private var selectedId: String?
 
     var body: some View {
         NavigationStack {
@@ -22,19 +21,21 @@ struct BoardView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { macMenu }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 ConnectionPill(board: board).padding(.vertical, 6)
             }
             .refreshable { board.reconnect() }
-            .sheet(item: $selected) { term in
-                NavigationStack { CardDetailView(board: board, termId: term.id) }
+            // A notification tap (fleetview://card) lands here: open that card's sheet.
+            .onChange(of: fleet.openCard, initial: true) { _, req in
+                guard let req, req.machineId == board.machineId else { return }
+                _ = fleet.consumeOpenCard()
+                selectedId = req.cardId
+            }
+            .sheet(item: Binding(get: { selectedId.map(CardSheet.init) }, set: { selectedId = $0?.id })) { sheet in
+                NavigationStack { CardDetailView(board: board, termId: sheet.id) }
                     .presentationDetents([.medium, .large])
             }
-            .sheet(isPresented: $showSettings) { NavigationStack { SettingsView() } }
             .sheet(isPresented: $pairing) { NavigationStack { PairView(onDone: { pairing = false }) } }
         }
     }
@@ -100,9 +101,11 @@ struct BoardView: View {
     }
 
     private func row(_ t: WebSnapshot.Term, project: String?) -> some View {
-        Button { selected = t } label: { CardRow(board: board, term: t, project: project) }
+        Button { selectedId = t.id } label: { CardRow(board: board, term: t, project: project) }
             .buttonStyle(.plain)
     }
+
+    private struct CardSheet: Identifiable { let id: String }
 
     /// Live cards before dead ones; otherwise the Mac's order, which is the board's.
     static func ordered(_ cards: [WebSnapshot.Term]) -> [WebSnapshot.Term] {
@@ -239,7 +242,10 @@ struct ConnectionPill: View {
         switch board.link {
         case .connected(let kind, let verified):
             let via = kind == .lan ? "Wi-Fi" : kind == .tailscale ? "Tailscale" : "Relay"
-            return verified ? "Connected · \(via)" : "Connected · \(via) · update FleetView on the Mac"
+            var s = verified ? "Connected · \(via)" : "Connected · \(via) · update FleetView on the Mac"
+            // The long poll keeps the board coming even while the doorbell socket reconnects.
+            if case .reconnecting = board.stream.state { s += " · live updates reconnecting" }
+            return s
         case .connecting:
             return board.fromCache ? "Connecting · showing \(age(now))" : "Connecting…"
         case .offline:

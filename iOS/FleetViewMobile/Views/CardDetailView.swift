@@ -1,16 +1,65 @@
 import FleetViewClient
 import SwiftUI
 
-/// One card, read-only for now: what it is doing and where. Chat, composer and terminal arrive in
-/// phases 3 and 4 (docs/design/2026-12-25-ios-client.md); until then this is the board's detail.
+/// One card: segmented **Chat | Terminal | More**.
+///
+/// - Chat is the native transcript with the composer (phase 3).
+/// - Terminal is the card's `/term` PTY stream in SwiftTerm, with Take over (phase 4).
+/// - More is a placeholder for phase 5 (triggers, commits, files, side questions); for now it holds
+///   the card's facts, so the tab compiles and is navigable.
 struct CardDetailView: View {
     let board: BoardStore
     let termId: String
     @Environment(\.dismiss) private var dismiss
+    @State private var tab: Tab = .chat
+
+    private enum Tab: String, CaseIterable {
+        case chat = "Chat", terminal = "Terminal", more = "More"
+    }
+
+    private var term: WebSnapshot.Term? {
+        // Looked up on every update, so the sheet follows the card while it is open.
+        board.snapshot?.terminals.first { $0.id == termId }
+    }
 
     var body: some View {
-        // Looked up on every update, so the sheet follows the card while it is open.
-        let term = board.snapshot?.terminals.first { $0.id == termId }
+        VStack(spacing: 0) {
+            Picker("", selection: $tab) {
+                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal).padding(.vertical, 6)
+            switch tab {
+            case .chat:
+                ChatView(board: board, termId: termId)
+            case .terminal:
+                if let term, term.canOpen {
+                    CardTerminalView(board: board, termId: termId)
+                } else {
+                    ContentUnavailableView("No live session", systemImage: "terminal",
+                                           description: Text("This card has no terminal to attach to right now."))
+                }
+            case .more:
+                MoreView(board: board, termId: termId)
+            }
+        }
+        .navigationTitle(term?.name ?? "Card")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+    }
+}
+
+/// Phase 5 fills this (triggers, commits and uncommitted files, the card's files, side questions,
+/// the session tree). Until then: the card's facts, which the board already carries.
+private struct MoreView: View {
+    let board: BoardStore
+    let termId: String
+
+    private var term: WebSnapshot.Term? {
+        board.snapshot?.terminals.first { $0.id == termId }
+    }
+
+    var body: some View {
         List {
             if let term {
                 Section {
@@ -26,22 +75,15 @@ struct CardDetailView: View {
                             }
                         }
                     }
-                    if term.status == "needsYou" {
-                        Label("Waiting for an answer. Answering from the phone comes with the chat view.",
-                              systemImage: "hand.raised").foregroundStyle(.orange).font(.callout)
-                    }
                 }
                 if !term.prompt.isEmpty {
                     Section("Last prompt") { Text(term.prompt).textSelection(.enabled) }
                 }
-                if let cut = term.cut {
-                    Section("Cut off by Esc") { Text(cut).textSelection(.enabled).foregroundStyle(.secondary) }
-                }
                 Section {
                     LabeledContent("Agent", value: term.agent.isEmpty ? "shell" : term.agent)
                     LabeledContent("Tokens", value: CardRow.tokens(term.tokens))
-                    if let last = term.lastRun >= 0 ? term.lastRun : nil {
-                        LabeledContent("Last run", value: CardRow.duration(last))
+                    if term.lastRun >= 0 {
+                        LabeledContent("Last run", value: CardRow.duration(term.lastRun))
                     }
                     LabeledContent("Window", value: term.window)
                     VStack(alignment: .leading, spacing: 2) {
@@ -56,9 +98,11 @@ struct CardDetailView: View {
                 ContentUnavailableView("This card is gone", systemImage: "rectangle.slash",
                                        description: Text("It was removed on the Mac."))
             }
+            Section {
+                Text("Triggers, commits, the card's files and side questions arrive with phase 5.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
         }
-        .navigationTitle(term?.name ?? "Card")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        .listStyle(.insetGrouped)
     }
 }
