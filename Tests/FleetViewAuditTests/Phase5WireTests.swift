@@ -219,6 +219,16 @@ final class Phase5WireTests: XCTestCase {
                 #"{"action":"created","agent":"claude","id":"u1","name":"n","ok":true,"project":"p","resolvedFrom":"w1","session":"s1","transcript":"/t.jsonl"}"#)
     }
 
+    // MARK: - /new
+
+    /// `GET /new?projectId=` answers `{"id":"<new card uuid>"}`, or `{"id":""}` when the project
+    /// is unknown — the server encodes it with a plain `JSONEncoder`, so the shape is pinned here.
+    func testNewReplyIsPinned() throws {
+        try pin(NewReply(id: "01234567-89AB-CDEF-0123-456789ABCDEF"),
+                #"{"id":"01234567-89AB-CDEF-0123-456789ABCDEF"}"#)
+        try pin(NewReply(id: ""), #"{"id":""}"#)
+    }
+
     // MARK: - ntfy setting
 
     func testNtfySettingIsPinned() throws {

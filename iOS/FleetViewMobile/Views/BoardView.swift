@@ -13,6 +13,9 @@ struct BoardView: View {
     @State private var archiveProject: WebSnapshot.Proj?
     /// Card row swipe: remove archives server-side (`/action?do=remove`).
     @State private var confirmArchive: WebSnapshot.Term?
+    /// The project whose "+" request is in flight — the button is disabled until the reply lands,
+    /// so a double-tap cannot create two terminals.
+    @State private var creatingProjectId: String?
 
     var body: some View {
         NavigationStack {
@@ -123,6 +126,24 @@ struct BoardView: View {
                         Spacer()
                         let running = (byProject[project.id] ?? []).filter { $0.status == "working" }.count
                         if running > 0 { Text("\(running) running").foregroundStyle(.blue) }
+                        // A new terminal in this project (`GET /new?projectId=`); disabled while
+                        // one request for this project is in flight. An empty id is a failure.
+                        Button {
+                            guard creatingProjectId == nil,
+                                  let api = board.api(), let pid = UUID(uuidString: project.id) else { return }
+                            creatingProjectId = project.id
+                            Task {
+                                defer { creatingProjectId = nil }
+                                guard let reply = try? await api.newTerminal(projectId: pid),
+                                      !reply.id.isEmpty else { return }
+                                board.refetchState()
+                                selectedId = reply.id
+                            }
+                        } label: {
+                            Label("New card", systemImage: "plus").font(.caption)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(creatingProjectId != nil)
                         // The project's history (removed cards): shown when there is any.
                         if let h = project.history, h > 0 {
                             Button { archiveProject = project } label: {

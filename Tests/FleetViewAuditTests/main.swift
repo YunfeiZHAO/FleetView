@@ -319,6 +319,7 @@ let suites: [(String, [Test])] = [
         ("/key and /action post bodies", APIClientTests.testKeyAndActionPostBodies),
         ("/upload posts raw bytes", APIClientTests.testUploadPostsRawBytes),
         ("/capture and /rewind shapes", APIClientTests.testCaptureAndRewind),
+        ("/new is a GET with projectId as its query", APIClientTests.testNewTerminalGetsProjectIdAsAQuery),
         ("with(base:) shares the ETag memory", APIClientTests.testWithBaseSharesTheETagMemory),
     ]),
 
@@ -401,6 +402,7 @@ let suites: [(String, [Test])] = [
         ("ArchiveRow is pinned", Phase5WireTests.testArchiveRowIsPinned),
         ("RestoreReply is pinned", Phase5WireTests.testRestoreReplyIsPinned),
         ("RestoreReply carries the 409 matches byte for byte", Phase5WireTests.testRestoreReplyCarriesThe409MatchesByteForByte),
+        ("NewReply is pinned", Phase5WireTests.testNewReplyIsPinned),
         ("NtfySetting is pinned", Phase5WireTests.testNtfySettingIsPinned),
         ("a real state.json copy decodes with ntfy absent", Phase5WireTests.testARealStateCopyDecodesWithNtfyAbsent),
         ("a real archive.json has the keys the route reads", Phase5WireTests.testARealArchiveFileHasTheKeysTheRouteReads),

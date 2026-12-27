@@ -234,6 +234,20 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(req.timeoutInterval, 30)
     }
 
+    func testNewTerminalGetsProjectIdAsAQuery() throws {
+        StubProtocol.replies["/new"] = .init(status: 200, headers: [:],
+            body: Data(#"{"id":"01234567-89AB-CDEF-0123-456789ABCDEF"}"#.utf8))
+        let api = self.api!
+        let project = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!
+        let reply = try blocking { try await api.newTerminal(projectId: project) }
+        XCTAssertEqual(reply, NewReply(id: "01234567-89AB-CDEF-0123-456789ABCDEF"))
+        let req = StubProtocol.seen.last!
+        XCTAssertEqual(req.url?.path, "/new")
+        XCTAssertTrue(req.httpMethod == nil || req.httpMethod == "GET")
+        XCTAssertEqual(query(of: req), ["projectId": project.uuidString])
+        XCTAssertEqual(req.timeoutInterval, 15)   // the plain default, like /capture
+    }
+
     func testWithBaseSharesTheETagMemory() {
         let other = api.with(base: URL(string: "http://100.101.7.23:8080/")!)
         XCTAssertTrue(other.etags === api.etags)
