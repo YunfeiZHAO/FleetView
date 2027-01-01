@@ -12,6 +12,7 @@ struct FleetViewMobileApp: App {
     enum RootTab { case board, inbox, pm, files, settings }
 
     var body: some Scene {
+        let fleet = fleet
         WindowGroup {
             RootView(incoming: $incoming, tab: $tab)
                 .environment(fleet)
@@ -27,6 +28,10 @@ struct FleetViewMobileApp: App {
                         fleet.openCardLink(machineId: m, cardId: id)
                     }
                 }
+        }
+        // The background refresh Fleet schedules on the way out (Background App Refresh).
+        .backgroundTask(.appRefresh(Fleet.refreshTaskId)) {
+            await fleet.backgroundRefresh()
         }
         .onChange(of: phase, initial: true) { _, now in
             switch now {
@@ -72,7 +77,29 @@ struct RootView: View {
                 NavigationStack { PairView(onDone: {}) }
             }
         }
-        .task { fleet.notifier.requestAuthorization() }
+        .task {
+            fleet.notifier.requestAuthorization()
+            #if DEBUG
+            // Screenshot runs in the simulator (which has no one to tap): launch with
+            // SIMCTL_CHILD_FV_DEBUG_TAB=inbox|pm|files|settings and/or
+            // SIMCTL_CHILD_FV_DEBUG_CARD=<machineId>/<cardId>. Compiled out of release builds.
+            let env = ProcessInfo.processInfo.environment
+            switch env["FV_DEBUG_TAB"] {
+            case "inbox": tab = .inbox
+            case "pm": tab = .pm
+            case "files": tab = .files
+            case "settings": tab = .settings
+            default: break
+            }
+            if let c = env["FV_DEBUG_CARD"]?.split(separator: "/"), c.count == 2 {
+                try? await Task.sleep(for: .seconds(1))
+                fleet.openCardLink(machineId: String(c[0]), cardId: String(c[1]))
+            }
+            #endif
+        }
+        // A notification tap (or an Inbox entry for a card gone from the board) asks the Board to
+        // open a card; it has to be the tab in front to do it.
+        .onChange(of: fleet.openCard) { _, req in if req != nil { tab = .board } }
         .sheet(item: Binding(get: { incoming.map(IncomingLink.init) }, set: { incoming = $0?.link })) { item in
             NavigationStack { PairView(link: item.link, onDone: { incoming = nil }) }
         }

@@ -3,9 +3,9 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(Fleet.self) private var fleet
-    @Environment(\.dismiss) private var dismiss
     @State private var pairing = false
     @State private var confirmUnpair: PairedMac?
+    @State private var backgroundRefresh = UIApplication.shared.backgroundRefreshStatus
 
     var body: some View {
         List {
@@ -38,10 +38,26 @@ struct SettingsView: View {
                         fleet.notifier.enabled = on
                         if on { fleet.notifier.requestAuthorization() }
                     }))
+                if backgroundRefresh != .available {
+                    Label("Background App Refresh is off for FleetView", systemImage: "exclamationmark.triangle")
+                        .font(.footnote).foregroundStyle(.orange)
+                    Button("Open Settings") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    }
+                }
             } header: {
                 Text("Notifications")
             } footer: {
-                Text("Local notifications when a card needs you, finishes, or exits, and a summary when you come back. Push needs a paid developer account; until then these are local.")
+                Text("When a card needs you, finishes, or exits. While the app is closed, iOS wakes it every so often to look at each Mac (Background App Refresh) — without push (which needs a paid developer account) that is how news arrives. Long-press a needs-you notification to answer it; answering asks for Face ID.")
+            }
+            Section {
+                Toggle("Running card on top", isOn: Binding(
+                    get: { fleet.pinRunningCard },
+                    set: { fleet.pinRunningCard = $0 }))
+            } header: {
+                Text("Board")
+            } footer: {
+                Text("Pins the most recently started running card above every other section of the board, so it is the first thing you see.")
             }
             Section {
                 LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")
@@ -52,7 +68,6 @@ struct SettingsView: View {
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         .sheet(isPresented: $pairing) { NavigationStack { PairView(onDone: { pairing = false }) } }
         .confirmationDialog("Unpair \(confirmUnpair?.machine.name ?? "")?", isPresented: Binding(
             get: { confirmUnpair != nil }, set: { if !$0 { confirmUnpair = nil } }), titleVisibility: .visible) {

@@ -67,7 +67,7 @@ struct ArchiveView: View {
             rows = try await api.archive(projectId: pid)
             error = nil
         } catch let e {
-            error = String(describing: e)
+            error = Friendly.text(e)
         }
     }
 

@@ -94,7 +94,7 @@ private struct OutboxRow: View {
                 Button {
                     Task {
                         do { preview = try await files.fetch(file) }
-                        catch { self.error = String(describing: error) }
+                        catch { self.error = Friendly.text(error) }
                     }
                 } label: { Image(systemName: "eye") }
                 .buttonStyle(.plain)
@@ -158,7 +158,7 @@ private struct BrowserView: View {
                                         } else {
                                             preview = try writeTemp(r, name: e.name)
                                         }
-                                    } catch { self.error = String(describing: error) }
+                                    } catch { self.error = Friendly.text(error) }
                                 }
                             } label: {
                                 Label(e.name, systemImage: Self.isMarkdown(e.name) ? "doc.text" : "doc")
@@ -186,7 +186,7 @@ private struct BrowserView: View {
 
     private func load(refresh: Bool = false) async {
         do { listing = try await files.browse(path, refresh: refresh); error = nil }
-        catch { self.error = String(describing: error) }
+        catch { self.error = Friendly.text(error) }
     }
 
     private static func isMarkdown(_ name: String) -> Bool {
@@ -240,7 +240,7 @@ private struct EditorView: View {
                 let r = try await files.read(path)
                 text = r.text ?? ""
                 version = r.version
-            } catch let e { error = String(describing: e) }
+            } catch let e { error = Friendly.text(e) }
         }
         .alert("Changed on the Mac", isPresented: Binding(get: { conflict != nil }, set: { if !$0 { conflict = nil } })) {
             Button("Overwrite") { Task { await save(force: true) } }
@@ -259,7 +259,7 @@ private struct EditorView: View {
         } catch APIClient.Failure.saveConflict(let reply) {
             conflict = reply
         } catch {
-            self.error = String(describing: error)
+            self.error = Friendly.text(error)
         }
     }
 }

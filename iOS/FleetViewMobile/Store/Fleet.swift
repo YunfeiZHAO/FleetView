@@ -1,3 +1,4 @@
+import BackgroundTasks
 import FleetViewClient
 import Foundation
 import Network
@@ -25,14 +26,26 @@ final class Fleet {
     private var debounce: Task<Void, Never>?
     /// A notification tap (or a fleetview://card link) waiting to be shown by the board.
     private(set) var openCard: CardRef?
+    /// Board option: pin the most recently started running card above every other board section.
+    var pinRunningCard: Bool {
+        didSet { UserDefaults.standard.set(pinRunningCard, forKey: Self.pinRunningCardKey) }
+    }
+    private static let pinRunningCardKey = "fv_pin_running_card"
 
     init() {
+        pinRunningCard = UserDefaults.standard.bool(forKey: Self.pinRunningCardKey)
         for mac in macs.macs { makeBoard(mac) }
         path.pathUpdateHandler = { [weak self] p in
             Task { @MainActor in self?.pathChanged(p) }
         }
         path.start(queue: DispatchQueue(label: "FleetView.path"))
         notifier.onOpenCard = { [weak self] machineId, cardId in self?.openCardLink(machineId: machineId, cardId: cardId) }
+        notifier.optionsProvider = { [weak self] machineId, cardId in
+            await self?.boards[machineId]?.options(for: cardId) ?? []
+        }
+        notifier.onAnswer = { [weak self] machineId, cardId, n in
+            await self?.boards[machineId]?.answer(cardId: cardId, option: n) ?? false
+        }
         // Bonjour answers become extra candidate routes for the paired Mac they name.
         bonjour.onUpdate = { [weak self] routes in self?.applyBonjour(routes) }
         bonjour.start()
@@ -56,6 +69,32 @@ final class Fleet {
         active = false
         notifier.wentToBackground()
         boards.values.forEach { $0.stop() }
+        scheduleRefresh()
+    }
+
+    // MARK: - Background refresh
+
+    /// Without push (no paid account yet), this is how a card that needs you is told while the app
+    /// is closed: iOS wakes the app every so often — when, it decides, from how the app is used —
+    /// and each paired Mac's board is fetched once and diffed (`BoardStore.backgroundCheck`).
+    /// Needs "Background App Refresh" on for FleetView in Settings; free provisioning allows it
+    /// (it is an Info.plist mode, not an entitlement).
+    static var refreshTaskId: String { (Bundle.main.bundleIdentifier ?? "fleetview") + ".refresh" }
+
+    func scheduleRefresh() {
+        let req = BGAppRefreshTaskRequest(identifier: Self.refreshTaskId)
+        req.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        try? BGTaskScheduler.shared.submit(req)
+    }
+
+    func backgroundRefresh() async {
+        scheduleRefresh()          // the next one, whatever happens to this one
+        guard !active else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for board in boards.values {
+                group.addTask { await board.backgroundCheck() }
+            }
+        }
     }
 
     // MARK: - Deep links
@@ -167,6 +206,8 @@ final class Fleet {
         boards[id]?.stream.close()
         boards[id] = nil
         BoardCache.remove(id)
+        ChatCache.removeAll(machineId: id)
+        notifier.forget(machineId: id)
         macs.remove(id)
     }
 
