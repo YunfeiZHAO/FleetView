@@ -84,6 +84,6 @@ final class FilesStore {
     private static func seenKey(_ machineId: String) -> String { "fv.files.seen.\(machineId)" }
 
     private static func text(_ error: Error) -> String {
-        (error as? APIClient.Failure).map { String(describing: $0) } ?? String(describing: error)
+        Friendly.text(error)
     }
 }

@@ -59,7 +59,7 @@ struct FleetTriggersView: View {
             triggers = try await api.fleetTriggers().triggers
             error = nil
         } catch let e {
-            error = String(describing: e)
+            error = Friendly.text(e)
         }
     }
 
