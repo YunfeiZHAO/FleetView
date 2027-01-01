@@ -24,11 +24,12 @@ options:
     iOS: "18.0"
   createIntermediateGroups: true
 
-# The repo's own package: the app uses FleetViewClient, the wire types and the connection logic the
-# Mac's server is built with too (docs/design/2026-12-25-ios-client.md).
+# The app's only package from this repo is FleetViewClient: the wire types and connection logic the
+# Mac's server is built with too. It is its own package so the app never builds the Mac app's
+# (docs/design/2026-12-25-ios-client.md).
 packages:
-  FleetView:
-    path: ..
+  FleetViewClient:
+    path: ../Packages/FleetViewClient
   # The terminal tab draws /term's PTY stream with SwiftTerm — the same library the Mac app's
   # windows use. Pinned exactly, to the version the root Package.resolved pins: the generated
   # project keeps no Package.resolved of its own, so `from:` let every fresh checkout (CI's too)
@@ -44,8 +45,7 @@ targets:
     sources:
       - path: FleetViewMobile
     dependencies:
-      - package: FleetView
-        product: FleetViewClient
+      - package: FleetViewClient
       - package: SwiftTerm
         product: SwiftTerm
     settings:
