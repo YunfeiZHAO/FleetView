@@ -10,34 +10,18 @@ struct MessageRow: View {
     let msg: ConvMsg
     @State private var open = false
     @State private var fullImage: UIImage?
-    /// The message text rendered as Markdown, once when the row is created.
-    private let rendered: AttributedString
-
-    init(chat: ChatStore, msg: ConvMsg) {
-        self.chat = chat
-        self.msg = msg
-        _open = State(initialValue: false)
-        _fullImage = State(initialValue: nil)
-        rendered = Self.markdown(msg.text)
-    }
+    @State private var confirmRewind = false
+    @State private var rewindError: String?
+    @State private var allOutput = false
 
     /// The fully-expanded message (lazy rows resolve to this on tap).
     private var full: ConvMsg { chat.body(for: msg) }
+    private var rendered: AttributedString { chat.rendered(msg) }
 
     var body: some View {
         content
-            .onAppear {
-                // An expanded row that scrolled back in keeps its body.
-                if let at = msg.at, chat.expanded.contains(at) { open = true }
-            }
             .fullScreenCover(isPresented: Binding(get: { fullImage != nil }, set: { if !$0 { fullImage = nil } })) {
-                if let ui = fullImage {
-                    ZStack {
-                        Color.black.ignoresSafeArea()
-                        Image(uiImage: ui).resizable().scaledToFit().ignoresSafeArea()
-                    }
-                    .onTapGesture { fullImage = nil }
-                }
+                if let ui = fullImage { ImageViewer(image: ui) { fullImage = nil } }
             }
     }
 
@@ -58,6 +42,7 @@ struct MessageRow: View {
             HStack(spacing: 6) {
                 Rectangle().fill(.secondary.opacity(0.4)).frame(height: 1)
                 Label(compactText, systemImage: "fold.vertical").font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize()
                 Rectangle().fill(.secondary.opacity(0.4)).frame(height: 1)
             }
             if open, !msg.text.isEmpty {
@@ -66,22 +51,24 @@ struct MessageRow: View {
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture { withAnimation { open.toggle() } }
+        .onTapGesture { withAnimation(.snappy) { open.toggle() } }
     }
 
     private var compactText: String {
-        var parts = [msg.trigger == "auto" ? "Context compacted (auto)" : msg.trigger == "manual" ? "Context compacted" : "Context compacted"]
-        if let tokens = msg.tokens { parts.append("\(CardRow.tokens(tokens)) tokens before") }
+        var parts = [msg.trigger == "auto" ? "Context compacted (auto)" : "Context compacted"]
+        if let tokens = msg.tokens { parts.append("\(CardRow.tokens(tokens)) before") }
         return parts.joined(separator: " · ")
     }
 
     private var thinking: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Image(systemName: "lightbulb").font(.caption)
-                Text("Thinking").font(.caption.weight(.medium))
+                Image(systemName: "brain").font(.caption)
+                Text(open ? "Thinking" : (msg.text.split(separator: "\n").first.map(String.init) ?? "Thinking"))
+                    .font(.caption.weight(.medium)).lineLimit(1)
                 Spacer()
-                Image(systemName: open ? "chevron.up" : "chevron.down").font(.caption2)
+                Image(systemName: "chevron.down").font(.caption2)
+                    .rotationEffect(.degrees(open ? 180 : 0))
             }
             .foregroundStyle(.secondary)
             if open {
@@ -89,24 +76,32 @@ struct MessageRow: View {
                     .textSelection(.enabled)
             }
         }
-        .padding(10)
-        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .contentShape(Rectangle())
-        .onTapGesture { withAnimation { open.toggle() } }
+        .onTapGesture { withAnimation(.snappy) { open.toggle() } }
     }
 
     private var tool: some View {
         let m = full
+        let isOpen = chat.isExpanded(msg)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 if m.pending {
                     ProgressView().controlSize(.small)
                 } else {
-                    Image(systemName: Self.toolIcon(m.cat)).foregroundStyle(m.ok == false ? .red : .secondary)
+                    Image(systemName: Self.toolIcon(m.cat))
+                        .font(.footnote)
+                        .foregroundStyle(m.ok == false ? .red : .secondary)
+                        .frame(width: 18)
                 }
-                Text(m.tool ?? "tool").font(.subheadline.weight(.semibold))
-                Text(m.text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                Spacer()
+                Text(m.tool ?? "tool").font(.footnote.weight(.semibold))
+                // Codex reports some tools with the name as their only summary ("exec exec").
+                if !m.text.isEmpty, m.text != m.tool {
+                    Text(m.text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
                 if let stat = Self.stat(of: m) {
                     HStack(spacing: 2) {
                         if stat.0 > 0 { Text("+\(stat.0)").foregroundStyle(.green) }
@@ -115,41 +110,62 @@ struct MessageRow: View {
                     .font(.caption2.monospacedDigit())
                 }
                 if m.ok == false { Image(systemName: "xmark.circle.fill").foregroundStyle(.red).font(.caption) }
-                Image(systemName: open ? "chevron.up" : "chevron.down").font(.caption2).foregroundStyle(.secondary)
+                Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(isOpen ? 180 : 0))
             }
             images(of: m)
-            if open { toolBody(m) }
+            if isOpen { toolBody(m) }
         }
-        .padding(10)
-        .background((m.ok == false ? Color.red : Color.blue).opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background((m.ok == false ? Color.red : Color.secondary).opacity(0.07),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay {
-            if m.pending { RoundedRectangle(cornerRadius: 10).stroke(.blue.opacity(0.4)) }
+            if m.pending { RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(.blue.opacity(0.45)) }
         }
         .contentShape(Rectangle())
         .onTapGesture {
-            withAnimation { open.toggle() }
-            if open { chat.expand(msg) }
+            withAnimation(.snappy) {
+                if isOpen { chat.collapse(msg) } else { chat.expand(msg) }
+            }
+        }
+        .contextMenu {
+            if let out = m.output, !out.isEmpty {
+                Button { UIPasteboard.general.string = out } label: { Label("Copy output", systemImage: "doc.on.doc") }
+            }
+            if let d = m.detail, !d.isEmpty {
+                Button { UIPasteboard.general.string = d } label: { Label("Copy input", systemImage: "doc.on.clipboard") }
+            }
+            if let f = m.file, !f.isEmpty {
+                Button { UIPasteboard.general.string = f } label: { Label("Copy path", systemImage: "folder") }
+            }
         }
     }
 
     @ViewBuilder
     private func toolBody(_ m: ConvMsg) -> some View {
         if chat.isExpanding(m) {
-            HStack { ProgressView().controlSize(.small) }
+            HStack { ProgressView().controlSize(.small); Text("Loading…").font(.caption).foregroundStyle(.secondary) }
         } else if let edits = m.edits, !edits.isEmpty {
-            diff(edits: edits)
+            VStack(alignment: .leading, spacing: 4) {
+                if let f = m.file { Text(f).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head) }
+                ScrollView(.horizontal, showsIndicators: false) { diff(edits: edits) }
+            }
         } else if let patch = m.patch {
-            patchView(patch)
+            ScrollView(.horizontal, showsIndicators: false) { patchView(patch) }
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 if let detail = m.detail, !detail.isEmpty {
                     Text("Input").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     Text(detail).font(.footnote.monospaced()).textSelection(.enabled)
+                        .lineLimit(allOutput ? nil : 12)
                 }
                 if let output = m.output, !output.isEmpty {
                     Text("Output").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     Text(output).font(.footnote.monospaced()).textSelection(.enabled)
-                        .lineLimit(40)
+                        .lineLimit(allOutput ? nil : 30)
+                    if !allOutput, output.split(separator: "\n", omittingEmptySubsequences: false).count > 30 {
+                        Button("Show all") { allOutput = true }.font(.caption.weight(.medium))
+                    }
                 }
             }
         }
@@ -158,47 +174,86 @@ struct MessageRow: View {
     private var text: some View {
         let user = msg.role == "user"
         return VStack(alignment: user ? .trailing : .leading, spacing: 4) {
-            if msg.sub { Text("subagent").font(.caption2).foregroundStyle(.purple) }
-            if msg.queued { Text("queued").font(.caption2).foregroundStyle(.secondary) }
+            if msg.sub || msg.queued {
+                HStack(spacing: 6) {
+                    if msg.sub { Label("subagent", systemImage: "person.2").foregroundStyle(.purple) }
+                    if msg.queued { Label("queued", systemImage: "clock").foregroundStyle(.secondary) }
+                }
+                .font(.caption2)
+            }
             if !msg.text.isEmpty || msg.images?.isEmpty != false {
-                Text(rendered).font(.body)
-                    .textSelection(.enabled)
-                    .padding(10)
-                    .background(user ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.08),
-                                in: RoundedRectangle(cornerRadius: 12))
+                if user {
+                    Text(rendered).font(.body)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(Color.accentColor.opacity(0.18),
+                                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                } else {
+                    // The agent's answer reads as a page, not a bubble: full width, no frame — the
+                    // way a phone shows a long answer without wasting a third of the screen.
+                    Text(rendered).font(.body)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             images(of: msg)
-            if let ts = msg.ts { Text(Self.hhmm(ts)).font(.caption2).foregroundStyle(.secondary) }
+            if let ts = msg.ts, let d = Formats.date(ts) {
+                Text(Formats.stamp(d)).font(.caption2).foregroundStyle(.tertiary)
+            }
+            if let rewindError {
+                Text(rewindError).font(.caption2).foregroundStyle(.red)
+            }
         }
         .frame(maxWidth: .infinity, alignment: user ? .trailing : .leading)
+        .padding(.leading, user ? 40 : 0)
         .contextMenu {
             Button {
                 UIPasteboard.general.string = msg.text
             } label: { Label("Copy", systemImage: "doc.on.doc") }
-            if user, !msg.queued, !msg.sub, let at = msg.at {
-                Button {
-                    Task { _ = await chat.rewind(text: msg.text, at: at) }
-                } label: { Label("Rewind to before this", systemImage: "arrow.uturn.backward") }
+            ShareLink(item: msg.text) { Label("Share", systemImage: "square.and.arrow.up") }
+            if user, !msg.queued, !msg.sub, msg.at != nil {
+                Button { chat.draft = msg.text } label: {
+                    Label("Edit as new message", systemImage: "square.and.pencil")
+                }
+                Button(role: .destructive) { confirmRewind = true } label: {
+                    Label("Rewind to before this", systemImage: "arrow.uturn.backward")
+                }
             }
+        }
+        .confirmationDialog("Rewind the conversation?", isPresented: $confirmRewind, titleVisibility: .visible) {
+            Button("Rewind", role: .destructive) {
+                guard let at = msg.at else { return }
+                Task {
+                    let r = await chat.rewind(text: msg.text, at: at)
+                    if r?.ok == true { rewindError = nil; Haptics.success() }
+                    else { rewindError = "Couldn't rewind: \(r?.error ?? "no answer")"; Haptics.error() }
+                }
+            }
+        } message: {
+            Text("The agent goes back to before this message, as with Esc Esc on the Mac. Only works while it is idle; the prompt comes back into the composer.")
         }
     }
 
     @ViewBuilder
     private func images(of m: ConvMsg) -> some View {
         if let imgs = m.images, !imgs.isEmpty {
-            HStack(spacing: 6) {
-                ForEach(Array(imgs.enumerated()), id: \.offset) { _, im in
-                    if let ui = chat.image(for: im) {
-                        Image(uiImage: ui)
-                            .resizable().scaledToFit()
-                            .frame(maxWidth: 140, maxHeight: 140)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .onTapGesture { fullImage = ui }
-                    } else {
-                        RoundedRectangle(cornerRadius: 8).fill(.secondary.opacity(0.15))
-                            .frame(width: 80, height: 80)
-                            .overlay { ProgressView().controlSize(.small) }
-                            .onAppear { chat.loadImage(im) }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(Array(imgs.enumerated()), id: \.offset) { _, im in
+                        if let ui = chat.image(for: im) {
+                            Image(uiImage: ui)
+                                .resizable().scaledToFill()
+                                .frame(width: 120, height: 120)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .contentShape(Rectangle())
+                                .onTapGesture { fullImage = ui }
+                                .accessibilityLabel("Image, tap to enlarge")
+                        } else {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.secondary.opacity(0.15))
+                                .frame(width: 120, height: 120)
+                                .overlay { ProgressView().controlSize(.small) }
+                                .onAppear { chat.loadImage(im) }
+                        }
                     }
                 }
             }
@@ -341,20 +396,62 @@ struct MessageRow: View {
         }
         return out
     }
-
-    static func hhmm(_ iso: String) -> String {
-        let f = ISO8601DateFormatter()
-        guard let d = f.date(from: iso) else { return "" }
-        let out = DateFormatter()
-        out.dateFormat = "HH:mm"
-        return out.string(from: d)
-    }
 }
 
-extension ConvMsg {
-    /// A stable-ish identity for list rows (positions when the server sends them).
-    var rowId: String {
-        if let at { return "\(at)|\(kind)|\(tool ?? "")|\(ts ?? "")" }
-        return "\(kind)|\(tool ?? "")|\(text)"
+/// A transcript image full screen: pinch and double-tap to zoom, drag down or tap Done to close,
+/// and the share sheet to save it or send it on — the agent's screenshot is often the thing you
+/// want to keep.
+struct ImageViewer: View {
+    let image: UIImage
+    var close: () -> Void
+    @State private var scale: CGFloat = 1
+    @State private var lastScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+
+    var body: some View {
+        NavigationStack {
+            GeometryReader { geo in
+                Image(uiImage: image)
+                    .resizable().scaledToFit()
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .scaleEffect(scale)
+                    .offset(offset)
+                    .gesture(
+                        MagnifyGesture()
+                            .onChanged { v in scale = min(6, max(1, lastScale * v.magnification)) }
+                            .onEnded { _ in
+                                lastScale = scale
+                                if scale == 1 { withAnimation(.snappy) { offset = .zero }; lastOffset = .zero }
+                            }
+                            .simultaneously(with: DragGesture()
+                                .onChanged { v in
+                                    offset = CGSize(width: lastOffset.width + v.translation.width,
+                                                    height: lastOffset.height + v.translation.height)
+                                }
+                                .onEnded { v in
+                                    // Unzoomed, a firm drag down closes it, as Photos does.
+                                    if scale == 1, v.translation.height > 120 { close(); return }
+                                    if scale == 1 { withAnimation(.snappy) { offset = .zero } }
+                                    lastOffset = scale == 1 ? .zero : offset
+                                })
+                    )
+                    .onTapGesture(count: 2) {
+                        withAnimation(.snappy) {
+                            if scale > 1 { scale = 1; offset = .zero } else { scale = 2.5 }
+                        }
+                        lastScale = scale; lastOffset = offset
+                    }
+            }
+            .background(Color.black.ignoresSafeArea())
+            .toolbarBackground(.black, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done", action: close) }
+                ToolbarItem(placement: .primaryAction) {
+                    ShareLink(item: Image(uiImage: image), preview: SharePreview("Image", image: Image(uiImage: image)))
+                }
+            }
+        }
     }
 }

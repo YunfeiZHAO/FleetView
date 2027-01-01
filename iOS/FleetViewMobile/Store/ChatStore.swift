@@ -16,12 +16,20 @@ import UIKit
 /// Positions (`at`, the byte offset of the transcript line) only grow, so a message that slides out
 /// of the polled window is kept as it was (except `pending`, which nothing old still is), and the
 /// ones before the oldest come back with `before=` — no overlap, no gap.
+///
+/// The last window is kept on disk (`ChatCache`): a chat opens on it at once, offline included, and
+/// the first fetch is then the incremental one. The composer's draft is kept too (`Drafts`).
 @MainActor @Observable
 final class ChatStore {
     /// One send on its way: shown under the transcript with how far it has got, retried with the
     /// same `nonce` so a lost answer cannot make the Mac type it twice.
     struct Outgoing: Identifiable, Equatable {
-        enum State: Equatable { case sending, retry, sent, stuck, failed }
+        enum State: Equatable {
+            /// No route to the Mac: held until there is one. Nothing has left the phone, so it can
+            /// wait as long as it takes and be cancelled without a trace.
+            case queued
+            case sending, retry, sent, stuck, failed
+        }
         let id = UUID().uuidString
         let text: String
         let nonce: String
@@ -30,6 +38,22 @@ final class ChatStore {
         let after: Double?
         var state: State = .sending
         var tries = 0
+        /// When a request for it first left the phone. The Mac dedupes a nonce for 10 minutes, so a
+        /// retry is safe only inside that window: after it, a send whose first answer was lost may
+        /// already have been typed, and typing it again is the one thing this must never do.
+        var firstAttempt: Date?
+
+        /// Only what certainly never reached the Mac can be taken back: queued before any request
+        /// left, or refused outright. A send queued after a lost answer may already be typed.
+        var canCancel: Bool { state == .failed || (state == .queued && firstAttempt == nil) }
+    }
+
+    /// One transcript row with an identity that survives older pages being prepended and the
+    /// window sliding — what the list keys on. Offsets changed on every `before=` page, which
+    /// re-used each row's view (and its expanded state) for a different message.
+    struct Row: Identifiable {
+        let id: String
+        let msg: ConvMsg
     }
 
     let board: BoardStore
@@ -43,14 +67,20 @@ final class ChatStore {
     private(set) var loadingOlder = false
     private(set) var loadError: String?
     private(set) var prompts: [ConvPrompt]?
+    /// True until the first answer of this run lands — what is on screen may be the cached window.
+    private(set) var fromCache = false
     /// Tool calls expanded by a tap; their full bodies are kept by position.
     private(set) var expanded: Set<Double> = []
     private var bodies: [Double: ConvMsg] = [:]
     private var expanding: Set<Double> = []
     private var imageCache: [String: UIImage] = [:]
     private(set) var outgoing: [Outgoing] = []
-    /// The composer's text, kept here so a failed send or a rewind can put words back.
-    var draft = ""
+    private var deliveries: [String: Task<Void, Never>] = [:]
+    /// The composer's text, kept here so a failed send or a rewind can put words back — and on disk,
+    /// so it outlives the app being reclaimed.
+    var draft = "" {
+        didSet { if draft != oldValue { Drafts.save(draft, machineId: board.machineId, cardId: termId) } }
+    }
     /// A prompt an Escape cut off, offered back once (the Mac took it out of the agent's composer
     /// and `/state` carries it as the card's `cut`).
     private(set) var dismissedCut: String?
@@ -58,6 +88,9 @@ final class ChatStore {
     /// `/capture` instead, the web page's `shellview` does the same.
     private(set) var scrollback: String?
     private var loadingScrollback = false
+    /// The option just tapped, so the buttons stand down until the screen moves on — a second tap
+    /// while the first is on its way would type a digit into whatever comes next.
+    private(set) var chosenOption: String?
 
     /// True while a view is showing this card; the poll runs and the stream subscribes only then.
     private(set) var active = false
@@ -66,11 +99,25 @@ final class ChatStore {
     private var etag: String?
     private var anchor: Double?
     private var session = ""
+    private var saveTask: Task<Void, Never>?
+    /// Markdown parsed once per message text. Not observed: filling it from a row's body must not
+    /// count as a change to the store (that would redraw the list from inside its own redraw).
+    @ObservationIgnored private var markdown: [String: AttributedString] = [:]
 
     init(board: BoardStore, termId: String) {
         self.board = board
         self.termId = termId
         self.uuid = UUID(uuidString: termId)
+        draft = Drafts.load(machineId: board.machineId, cardId: termId)
+        if let cached = ChatCache.load(machineId: board.machineId, cardId: termId) {
+            messages = cached.messages
+            info = cached.info
+            session = cached.session
+            more = cached.more
+            fromCache = true
+            // What the cache says was running may have finished long ago; the first answer says.
+            if var i = info { i.options = []; i.pendingTool = nil; i.status = nil; info = i }
+        }
     }
 
     // MARK: - Lifecycle
@@ -79,6 +126,7 @@ final class ChatStore {
         guard !active else { return }
         active = true
         board.chatOpened(termId)
+        board.notifier?.visibleCard = CardRef(machineId: board.machineId, cardId: termId)
         pollTask = Task { await pollLoop() }
     }
 
@@ -87,12 +135,42 @@ final class ChatStore {
         pollTask?.cancel()
         pollTask = nil
         board.chatClosed(termId)
+        if board.notifier?.visibleCard == CardRef(machineId: board.machineId, cardId: termId) {
+            board.notifier?.visibleCard = nil
+        }
+        saveNow()
     }
 
     /// A doorbell said this card's transcript moved (or the route was re-won): fetch now, without
     /// waiting for the poll's timeout. Coalesced with an in-flight fetch.
     func refresh() {
         Task { await fetchOnce(wait: nil) }
+    }
+
+    // MARK: - Rows for the list
+
+    var rows: [Row] {
+        var seen = Set<String>()
+        var out: [Row] = []
+        out.reserveCapacity(messages.count)
+        for m in messages {
+            var key = m.at.map { "@\($0)" } ?? "\(m.kind)|\(m.tool ?? "")|\(m.ts ?? "")|\(m.text.prefix(40))"
+            // Without positions (an older FleetView) two messages can look alike; keep both.
+            var n = 1
+            while seen.contains(key) { n += 1; key += "#\(n)" }
+            seen.insert(key)
+            out.append(Row(id: key, msg: m))
+        }
+        return out
+    }
+
+    /// The message text as Markdown, parsed once per text.
+    func rendered(_ m: ConvMsg) -> AttributedString {
+        if let r = markdown[m.text] { return r }
+        let r = MessageRow.markdown(m.text)
+        if markdown.count > 600 { markdown.removeAll(keepingCapacity: true) }
+        markdown[m.text] = r
+        return r
     }
 
     // MARK: - Fetching
@@ -103,7 +181,11 @@ final class ChatStore {
             // If-None-Match), so the first fetch is a plain GET and every later one long-polls.
             let ok = await fetchOnce(wait: etag == nil ? nil : 25)
             if !active || Task.isCancelled { return }
-            if !ok { try? await Task.sleep(for: .seconds(2)) }
+            if !ok {
+                // No route (the board is racing) or a failed answer: try again soon, but not in a
+                // tight loop — the board's own reconnect is what brings the route back.
+                try? await Task.sleep(for: .seconds(board.route == nil ? 1 : 2))
+            }
         }
     }
 
@@ -122,11 +204,13 @@ final class ChatStore {
                 etag = tag
                 merge(r)
                 loadError = nil
+                fromCache = false
                 if info?.shell == true { await loadScrollback() }
                 return true
             case .prompts:
                 return true
             case .notModified:
+                fromCache = false
                 // A shell's scrollback changes without the conversation's ETag moving.
                 if info?.shell == true { await loadScrollback() }
                 return true
@@ -134,7 +218,7 @@ final class ChatStore {
         } catch APIClient.Failure.unauthorized {
             board.noteUnauthorized()
         } catch {
-            if active { loadError = String(describing: error) }
+            if active { loadError = Friendly.text(error) }
         }
         return false
     }
@@ -161,6 +245,7 @@ final class ChatStore {
 
     private func merge(_ r: ConvResult) {
         let msgs = r.messages
+        if r.info.options != info?.options { chosenOption = nil }
         info = r.info
         anchor = r.info.anchor
         if r.info.shell != true { scrollback = nil }
@@ -170,6 +255,7 @@ final class ChatStore {
             messages = []
             session = src
         }
+        defer { scheduleSave() }
         // No positions (an older FleetView): the window is all there is — replace, like the page.
         guard !msgs.isEmpty, msgs.allSatisfy({ $0.at != nil }) else {
             messages = msgs
@@ -185,7 +271,10 @@ final class ChatStore {
             return m
         }
         if kept.isEmpty { more = r.info.more ?? false }
-        messages = kept + msgs
+        let next = kept + msgs
+        // Assign only on a real change: a long poll that answers with the same window would
+        // otherwise redraw every visible row for nothing.
+        if next != messages { messages = next }
         if messages.count > 2000 {
             messages = Array(messages.suffix(2000))
             more = true
@@ -227,7 +316,7 @@ final class ChatStore {
                     more = !page.isEmpty && (r.info.more ?? false)
                 }
             } catch {
-                if active { loadError = String(describing: error) }
+                if active { loadError = Friendly.text(error) }
             }
         }
     }
@@ -240,10 +329,35 @@ final class ChatStore {
         loadingScrollback = true
         defer { loadingScrollback = false }
         do {
-            scrollback = try await api.capture(id: uuid, lines: 1500)
+            let text = try await api.capture(id: uuid, lines: 1500)
+            if text != scrollback { scrollback = text }
         } catch {
-            if active { loadError = String(describing: error) }
+            if active { loadError = Friendly.text(error) }
         }
+    }
+
+    // MARK: - The cache
+
+    /// Debounced: a run streams a message every second or so, and the file only has to be right
+    /// when the chat is next opened.
+    private func scheduleSave() {
+        saveTask?.cancel()
+        saveTask = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            saveNow()
+        }
+    }
+
+    private func saveNow() {
+        saveTask?.cancel()
+        saveTask = nil
+        guard !messages.isEmpty else { return }
+        let tail = Array(messages.suffix(ChatCache.keepMessages))
+        ChatCache.save(ChatCache.Entry(at: Date(), session: session,
+                                       more: more || tail.count < messages.count,
+                                       info: info, messages: tail),
+                       machineId: board.machineId, cardId: termId)
     }
 
     // MARK: - Tool calls, images
@@ -278,6 +392,12 @@ final class ChatStore {
         }
     }
 
+    func collapse(_ m: ConvMsg) {
+        if let at = m.at { expanded.remove(at) }
+    }
+
+    func isExpanded(_ m: ConvMsg) -> Bool { m.at.map { expanded.contains($0) } ?? false }
+
     func isExpanding(_ m: ConvMsg) -> Bool { m.at.map { expanding.contains($0) } ?? false }
 
     func image(for im: ConvImage) -> UIImage? { imageCache[Self.imageKey(im)] }
@@ -288,7 +408,12 @@ final class ChatStore {
         Task {
             do {
                 let img = try await api.conversationImage(id: uuid, at: Int(im.at), n: im.n)
-                if let ui = UIImage(data: img.data) { imageCache[key] = ui }
+                // Decoded off the main thread and drawn once at screen size: a 12 MP screenshot
+                // decoded lazily on first draw stalls the scroll it appears in.
+                let ui = await Task.detached(priority: .userInitiated) {
+                    UIImage(data: img.data)?.preparingForDisplay()
+                }.value
+                if let ui { imageCache[key] = ui }
             } catch {}
         }
     }
@@ -327,7 +452,7 @@ final class ChatStore {
             }
             return reply
         } catch {
-            return nil
+            return RewindReply(ok: false, error: Friendly.text(error))
         }
     }
 
@@ -335,10 +460,11 @@ final class ChatStore {
     /// next polls bring it again — hidden by position, per session, kept on the device.
     private func hideRewound() {
         guard let ranges = Self.rewoundRanges()[session], !ranges.isEmpty else { return }
-        messages = messages.filter { m in
+        let kept = messages.filter { m in
             guard let at = m.at else { return true }
             return !ranges.contains { at >= $0.0 && at <= $0.1 }
         }
+        if kept.count != messages.count { messages = kept }
     }
 
     private static func rewoundStoreKey() -> String { "fv_rewound" }
@@ -368,6 +494,8 @@ final class ChatStore {
     // MARK: - Sending
 
     private static let retryDelays: [Double] = [1.5, 3, 6, 10]
+    /// Inside the Mac's 10-minute nonce window, with room for a slow last answer.
+    private static let retryWindow: TimeInterval = 8 * 60
 
     /// Send a prompt: `wait=1` so the answer says how far it got (typed / submitted / stuck), and a
     /// `nonce` so a retry across a reconnect answers with the first try's outcome instead of typing
@@ -380,10 +508,12 @@ final class ChatStore {
         if let i = outgoing.firstIndex(where: { $0.state == .failed && Self.squeeze($0.text) == Self.squeeze(t) }) {
             outgoing.remove(at: i)
         }
-        let o = Outgoing(text: t, nonce: UUID().uuidString, after: messages.last?.at)
+        let o = Outgoing(text: t, nonce: UUID().uuidString, after: messages.last?.at,
+                         state: board.route == nil ? .queued : .sending)
         outgoing.append(o)
         draft = ""
-        Task { await deliver(o.id) }
+        Haptics.tap()
+        startDelivery(o.id)
         // The hook is a beat behind; ask for the transcript soon so the send shows up.
         Task {
             try? await Task.sleep(for: .milliseconds(400))
@@ -391,28 +521,58 @@ final class ChatStore {
         }
     }
 
+    private func startDelivery(_ id: String) {
+        deliveries[id]?.cancel()
+        // Not removed when it ends: a retry replaces the entry, and an ending task clearing it
+        // would clear the retry's. A handful of finished tasks per chat cost nothing.
+        deliveries[id] = Task { [weak self] in await self?.deliver(id) }
+    }
+
     private func deliver(_ id: String) async {
         guard let o = outgoing.first(where: { $0.id == id }), let uuid else { return }
         var tries = 0
         while !Task.isCancelled {
+            guard let api = board.api() else {
+                // Offline: hold it. Nothing has been sent yet (or what was sent is still inside
+                // the nonce window), so waiting is safe; the board brings the route back.
+                update(id) { $0.state = .queued }
+                try? await Task.sleep(for: .seconds(1))
+                continue
+            }
+            if let first = current(id)?.firstAttempt, Date().timeIntervalSince(first) > Self.retryWindow {
+                // Past the window a retry could type it twice; hand the words back instead.
+                update(id) { $0.state = .failed }
+                if draft.isEmpty { draft = o.text }
+                Haptics.error()
+                return
+            }
             tries += 1
-            update(id) { $0.tries = tries; $0.state = tries > 1 ? .retry : .sending }
+            update(id) {
+                $0.tries = tries
+                $0.state = tries > 1 ? .retry : .sending
+                if $0.firstAttempt == nil { $0.firstAttempt = Date() }
+            }
             do {
-                guard let api = board.api() else { throw URLError(.notConnectedToInternet) }
                 let reply = try await api.type(id: uuid, text: o.text, enter: true, wait: true, nonce: o.nonce)
                 if Task.isCancelled { return }
-                if !reply.ok { update(id) { $0.state = .failed }; return }
+                if !reply.ok { update(id) { $0.state = .failed }; Haptics.error(); return }
                 // A missing `submit` from an older FleetView means "handed over", as far as it can say.
                 update(id) { $0.state = reply.submit == .stuck ? .stuck : .sent }
+                if reply.submit == .stuck { Haptics.warning() }
                 return
             } catch APIClient.Failure.unauthorized {
                 board.noteUnauthorized()
                 update(id) { $0.state = .failed }
                 return
             } catch {
+                if Task.isCancelled { return }
                 if tries > Self.retryDelays.count {
+                    // Still unanswered after every retry: if the route is gone it is the network,
+                    // and the send waits for it (above); otherwise the Mac itself keeps refusing.
+                    if board.route == nil { tries = 0; continue }
                     update(id) { $0.state = .failed }
-                    draft = o.text          // a failed send puts its words back in the box
+                    if draft.isEmpty { draft = o.text }   // a failed send puts its words back in the box
+                    Haptics.error()
                     return
                 }
                 try? await Task.sleep(for: .seconds(Self.retryDelays[tries - 1]))
@@ -431,41 +591,70 @@ final class ChatStore {
     }
 
     func retry(_ o: Outgoing) {
-        update(o.id) { $0.state = .sending; $0.tries = 0 }
-        Task { await deliver(o.id) }
+        update(o.id) { $0.state = .sending; $0.tries = 0; $0.firstAttempt = nil }
+        startDelivery(o.id)
     }
+
+    /// Take back a send that has not gone yet (queued) or that failed. One already on its way
+    /// cannot be recalled — the Mac may be typing it.
+    func cancel(_ o: Outgoing) {
+        guard let now = current(o.id), now.canCancel else { return }
+        deliveries[o.id]?.cancel()
+        deliveries[o.id] = nil
+        outgoing.removeAll { $0.id == o.id }
+        if draft.isEmpty { draft = o.text }
+    }
+
+    private func current(_ id: String) -> Outgoing? { outgoing.first { $0.id == id } }
 
     private func update(_ id: String, _ change: (inout Outgoing) -> Void) {
         guard let i = outgoing.firstIndex(where: { $0.id == id }) else { return }
-        change(&outgoing[i])
+        var o = outgoing[i]
+        change(&o)
+        if o != outgoing[i] { outgoing[i] = o }
     }
 
     /// A send that reached the transcript gives way to the real message, matched only against
     /// messages newer than the conversation was when it was sent.
     private func reconcileOutgoing() {
-        outgoing.removeAll { o in
-            guard o.state == .sent, let after = o.after else { return false }
-            return messages.contains { m in
+        let before = outgoing.count
+        let remaining = outgoing.filter { o in
+            guard o.state == .sent || o.state == .stuck, let after = o.after else { return true }
+            return !messages.contains { m in
                 m.role == "user" && m.kind == "text" && !m.queued && !m.sub
                     && (m.at ?? 0) > after && Self.squeeze(m.text) == Self.squeeze(o.text)
             }
         }
+        if remaining.count != before { outgoing = remaining }
     }
 
     /// Stop the current run: one Escape, as the web's Stop button sends.
     func stop() {
         guard let uuid else { return }
+        Haptics.tap()
         Task { _ = try? await board.api()?.key(id: uuid, "Escape") }
     }
 
     /// One of the agent's on-screen options ("1. Yes"): typed and submitted, no wait — the next
     /// poll brings the answer.
     func choose(_ option: ConvOption) {
-        guard let uuid else { return }
+        guard let uuid, chosenOption == nil else { return }
+        chosenOption = option.n
+        Haptics.success()
         Task {
-            _ = try? await board.api()?.type(id: uuid, text: option.n, enter: true)
+            do {
+                _ = try await board.api()?.type(id: uuid, text: option.n, enter: true)
+            } catch {
+                chosenOption = nil
+                loadError = Friendly.text(error)
+                Haptics.error()
+                return
+            }
             try? await Task.sleep(for: .milliseconds(700))
             await fetchOnce(wait: nil)
+            // The screen may take a moment to move on; give the buttons back if it never does.
+            try? await Task.sleep(for: .seconds(6))
+            if chosenOption == option.n { chosenOption = nil }
         }
     }
 
@@ -498,7 +687,10 @@ final class ChatStore {
 
     // MARK: - Convenience for the views
 
-    var working: Bool { info?.status == "working" }
+    /// The board's status is the fresher of the two (it moves with the doorbell); the chat's
+    /// `info.status` is as old as the last conversation answer.
+    var status: String? { board.snapshot?.terminals.first { $0.id == termId }?.status ?? info?.status }
+    var working: Bool { status == "working" }
     var options: [ConvOption] { info?.options ?? [] }
     var pendingTool: String? { info?.pendingTool }
     var pendingText: String? { info?.pendingText }
