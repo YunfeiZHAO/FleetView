@@ -62,7 +62,7 @@ targets:
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: >-
           FleetView connects to the FleetView app on your Mac over your local network.
         INFOPLIST_KEY_NSCameraUsageDescription: >-
-          The camera scans the pairing code your Mac shows.
+          The camera scans the pairing code your Mac shows, and takes photos you send to a card.
         # A photo attached from the composer is uploaded to the Mac (PhotosPicker reads it).
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: >-
           Photos you attach to a card are uploaded to the Mac and their path is typed into it.
@@ -73,6 +73,13 @@ targets:
           NSAllowsLocalNetworking: true
         NSBonjourServices:
           - _fleetview._tcp
+        # Background App Refresh: with no push (no paid account), iOS waking the app now and then
+        # to look at each board is how a card that needs you is told while the app is closed
+        # (Fleet.backgroundRefresh). A mode, not an entitlement — free provisioning allows it.
+        UIBackgroundModes:
+          - fetch
+        BGTaskSchedulerPermittedIdentifiers:
+          - $(PRODUCT_BUNDLE_IDENTIFIER).refresh
         # fleetview://pair?… — the system Camera reads the Mac's pairing QR and opens the app with it.
         CFBundleURLTypes:
           - CFBundleURLName: FleetView pairing
