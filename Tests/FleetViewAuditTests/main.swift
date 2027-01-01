@@ -343,6 +343,7 @@ let suites: [(String, [Test])] = [
         ("the new files/pm events are exactly these bytes", StreamClientTests.testTheNewEventsEncodeToExactlyTheseBytes),
         ("the sub command encodes", StreamClientTests.testSubscribeCommandEncodes),
         ("the /term resize control frame", StreamClientTests.testTermControlFrames),
+        ("hello, the first frame, is delivered — not swallowed by connect()", StreamClientTests.testHelloIsDeliveredNotSwallowed),
     ]),
 
     suite("POST bodies — merged into the query params", PostBodyTests.self, [
