@@ -61,9 +61,14 @@ struct CardTerminalView: View {
                 Text("").font(.caption2)
             }
             Spacer()
+            if case .closed = model.state {
+                Button("Retry") { model.attach() }.font(.caption.weight(.semibold))
+            }
             Button(model.takeover ? "Release" : "Take over") { model.toggleTakeover() }
                 .font(.caption.weight(.semibold))
                 .disabled(model.state != .connected)
+                .accessibilityHint(model.takeover ? "Gives the size back to the Mac's window"
+                                                  : "Lets this phone set the terminal's size")
         }
         .padding(.horizontal).padding(.vertical, 4)
         .background(.bar)
@@ -123,6 +128,7 @@ private struct TermHost: UIViewRepresentable {
                 model.onOutput = { data in
                     data.withUnsafeBytes { raw in view.feed(byteArray: ArraySlice(raw)) }
                 }
+                model.onReset = { view.getTerminal().resetToInitialState() }
             }
         }
 

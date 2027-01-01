@@ -17,6 +17,19 @@ actor TermSession {
         case closed(Error?)
     }
 
+    /// The Mac answered the upgrade with a plain HTTP status instead of 101.
+    struct Refused: Error {
+        let status: Int
+        var reason: String {
+            switch status {
+            case 404: return "This card's terminal session isn't running on the Mac."
+            case 503: return "tmux isn't available on the Mac."
+            case 401, 403: return "The Mac refused this phone's terminal connection."
+            default: return "The Mac refused the terminal (\(status))."
+            }
+        }
+    }
+
     private let request: URLRequest
     private let session: URLSession
     private var task: URLSessionWebSocketTask?
@@ -47,8 +60,21 @@ actor TermSession {
         let task = session.webSocketTask(with: request)
         self.task = task
         task.resume()
-        do { _ = try await task.receive() }   // the first receive fails if the 101 never came
-        catch { task.cancel(); self.task = nil; throw error }
+        // The first receive fails if the 101 never came — and when it succeeds, what it carries is
+        // the start of tmux's full-screen redraw. It used to be read and dropped, so every attach
+        // opened on a screen missing its first chunk (often the clear and the top rows) until the
+        // agent happened to repaint.
+        let first: URLSessionWebSocketTask.Message
+        do { first = try await task.receive() }
+        catch {
+            // A refused upgrade is an HTTP answer with a status that says why; a network error
+            // has no response at all. The model retries only the second kind.
+            let status = (task.response as? HTTPURLResponse)?.statusCode
+            task.cancel(); self.task = nil
+            if let status, status != 101 { throw Refused(status: status) }
+            throw error
+        }
+        if case .data(let data) = first { continuation.yield(.output(data)) }
         receiveLoop = Task { await self.loop(task) }
     }
 
@@ -120,6 +146,10 @@ final class TermSessionModel {
 
     /// PTY output for the view to feed into SwiftTerm.
     var onOutput: ((Data) -> Void)?
+    /// A fresh attach is about to draw: the view resets its terminal first, so modes the last
+    /// attach left set (alternate screen, mouse tracking, a half-drawn escape sequence from a
+    /// dropped socket) cannot garble tmux's redraw.
+    var onReset: (() -> Void)?
 
     init(board: BoardStore, termId: String) {
         self.board = board
@@ -198,19 +228,21 @@ final class TermSessionModel {
                 session = nil
                 // A refused upgrade (404 dead session, 503 no tmux) will not come back by
                 // retrying — say so and stop. A network error is the link, and retries.
-                if let urlError = error as? URLError,
-                   [.cannotConnectToHost, .timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotFindHost].contains(urlError.code) {
+                if !(error is TermSession.Refused), let urlError = error as? URLError,
+                   [.cannotConnectToHost, .timedOut, .networkConnectionLost, .notConnectedToInternet,
+                    .cannotFindHost, .dnsLookupFailed].contains(urlError.code) {
                     failures += 1
                     state = failures >= 2 ? .reconnecting(attempt: failures) : .connecting
                     let delay = backoff.delay(attempt: failures - 1, jitter: Double.random(in: 0...1))
                     try? await Task.sleep(for: .seconds(delay))
                     continue
                 }
-                state = .closed("attach refused: \(String(describing: error).prefix(120))")
+                state = .closed((error as? TermSession.Refused)?.reason ?? Friendly.text(error))
                 return
             }
             failures = 0
             state = .connected
+            onReset?()
             var closed: Error?
             for await event in term.events {
                 if Task.isCancelled || gen != generation { return }
