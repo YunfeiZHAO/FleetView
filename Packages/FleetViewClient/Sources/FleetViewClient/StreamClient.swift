@@ -49,8 +49,11 @@ public actor StreamClient {
         self.task = task
         task.resume()
         // The first receive fails when the upgrade was refused (426/404…), so a connect() that
-        // returns means the 101 went through.
-        try await firstMessage(of: task)
+        // returns means the 101 went through. That first frame is the server's `hello` — the one
+        // event carrying `api` and the Mac's current addresses — so it is handed out like the rest;
+        // it used to be read here and dropped, and the app never learned either from the socket.
+        let first = try await firstMessage(of: task)
+        deliver(first)
         receiveLoop = Task { await self.loop(task) }
     }
 
@@ -79,8 +82,8 @@ public actor StreamClient {
 
     // MARK: -
 
-    private func firstMessage(of task: URLSessionWebSocketTask) async throws {
-        do { _ = try await task.receive() }
+    private func firstMessage(of task: URLSessionWebSocketTask) async throws -> URLSessionWebSocketTask.Message {
+        do { return try await task.receive() }
         catch { throw Failure.handshake(error.localizedDescription) }
     }
 
@@ -93,15 +96,19 @@ public actor StreamClient {
                 continuation.finish()
                 return
             }
-            switch message {
-            case .string(let text):
-                if let event = Self.decodeEvent(text) { continuation.yield(.stream(event)) }
-            case .data(let data):
-                if let text = String(data: data, encoding: .utf8), let event = Self.decodeEvent(text) {
-                    continuation.yield(.stream(event))
-                }
-            @unknown default: break
+            deliver(message)
+        }
+    }
+
+    private func deliver(_ message: URLSessionWebSocketTask.Message) {
+        switch message {
+        case .string(let text):
+            if let event = Self.decodeEvent(text) { continuation.yield(.stream(event)) }
+        case .data(let data):
+            if let text = String(data: data, encoding: .utf8), let event = Self.decodeEvent(text) {
+                continuation.yield(.stream(event))
             }
+        @unknown default: break
         }
     }
 

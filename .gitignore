@@ -51,3 +51,9 @@ iOS/FleetViewMobile/Info.plist
 # Local documentation — design notes, incident reports, screenshots. Kept on disk for
 # reference but not part of the shipped repo.
 docs/
+
+# Local environment files
+.env
+
+# build artifacts for iOS
+iOS/build*/

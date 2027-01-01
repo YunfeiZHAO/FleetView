@@ -62,3 +62,69 @@ final class StreamClientTests: XCTestCase {
         XCTAssertEqual(back, TermControl(t: .resize, cols: 60, rows: 20))
     }
 }
+
+// MARK: - Over a real socket
+
+import Network
+
+/// A one-shot WebSocket server on loopback: answers the upgrade with the server's own handshake
+/// (`WebSocketCodec`, what `/stream` and `/term` send) and then the given text frames at once — the
+/// way `StreamHub` sends `hello` the moment the 101 is out.
+final class OneShotWebSocket: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "test.ws")
+
+    init(frames: [String]) throws {
+        listener = try NWListener(using: .tcp, on: .any)
+        listener.newConnectionHandler = { [queue] conn in
+            conn.start(queue: queue)
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+                let head = String(decoding: data ?? Data(), as: UTF8.self)
+                let key = head.components(separatedBy: "\r\n")
+                    .first { $0.lowercased().hasPrefix("sec-websocket-key:") }
+                    .map { String($0.drop { $0 != ":" }.dropFirst()).trimmingCharacters(in: .whitespaces) } ?? ""
+                var out = WebSocketCodec.handshakeResponse(key: key)
+                for f in frames { out += WebSocketCodec.encode(.text, Data(f.utf8)) }
+                conn.send(content: out, completion: .idempotent)
+            }
+        }
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.start(queue: queue)
+        _ = ready.wait(timeout: .now() + 5)
+    }
+
+    var base: URL { URL(string: "http://127.0.0.1:\(listener.port!.rawValue)/")! }
+
+    func stop() { listener.cancel() }
+}
+
+extension StreamClientTests {
+    /// The first frame after the 101 is `hello`, the one event that carries `api` and the Mac's
+    /// addresses. `connect()` reads it to know the upgrade went through — and used to drop it, so
+    /// the app never learned either from the socket. It must come out of `events` like the rest.
+    func testHelloIsDeliveredNotSwallowed() throws {
+        let server = try OneShotWebSocket(frames: [
+            #"{"t":"hello","api":2,"machine":{"id":"m1","name":"Studio","port":8080}}"#,
+            #"{"t":"state","etag":"\"e1\""}"#,
+        ])
+        defer { server.stop() }
+        let got = try blocking { () -> [StreamEvent] in
+            let client = StreamClient(base: server.base, token: nil, session: URLSession(configuration: .ephemeral))
+            try await client.connect()
+            // Closed after a deadline, so a missing event fails the test instead of hanging it.
+            let deadline = Task { try await Task.sleep(for: .seconds(5)); await client.close() }
+            var out: [StreamEvent] = []
+            for await e in client.events {
+                if case .stream(let ev) = e { out.append(ev) }
+                if out.count == 2 { break }
+            }
+            deadline.cancel()
+            await client.close()
+            return out
+        }
+        XCTAssertEqual(got.map(\.t), [.hello, .state])
+        XCTAssertEqual(got.first?.api, 2)
+        XCTAssertEqual(got.first?.machine?.id, "m1")
+    }
+}

@@ -143,7 +143,7 @@ final class TermBridgeTests: XCTestCase {
         // latest (the most recent client sets the window), destroy-unattached off (the session is
         // the server's, not any client's), and no status line so the window is exactly the client
         // size, which makes the resize assertions exact.
-        var (st, out) = Self.run(tmux, ["-L", sock, "new-session", "-d", "-s", "t", "-x", "100", "-y", "30", "cat"])
+        let (st, out) = Self.run(tmux, ["-L", sock, "new-session", "-d", "-s", "t", "-x", "100", "-y", "30", "cat"])
         XCTAssertEqual(st, 0, out)
         Self.run(tmux, ["-L", sock, "set-option", "-g", "window-size", "latest"])
         Self.run(tmux, ["-L", sock, "set-option", "-t", "t", "destroy-unattached", "off"])

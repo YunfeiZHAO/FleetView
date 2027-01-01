@@ -3,14 +3,13 @@ import PackageDescription
 
 let package = Package(
     name: "FleetView",
-    // iOS only for FleetViewClient, which the iPhone app (iOS/project.yml) builds from this
-    // package; every other target is macOS-only in practice and is never built for iOS.
-    platforms: [.macOS(.v14), .iOS("18.0")],   // a string: tools 5.9 has no `.v18`
-    products: [
-        .library(name: "FleetViewClient", targets: ["FleetViewClient"]),
-    ],
+    platforms: [.macOS(.v14)],
     dependencies: [
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm", from: "1.2.0")
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm", from: "1.2.0"),
+        // The wire types the server encodes and the iPhone app decodes, in their own package so the
+        // iPhone app builds from that package alone and never from this one
+        // (Packages/FleetViewClient/Package.swift).
+        .package(path: "Packages/FleetViewClient"),
     ],
     targets: [
         // The audit engine is deliberately a separate, UI-free target: Foundation only, no SwiftUI,
@@ -27,28 +26,19 @@ let package = Package(
             name: "FleetViewFiles",
             path: "Sources/FleetViewFiles"
         ),
-        // The wire format between a FleetView and its clients — `/state` and the rest — shared by
-        // the server that encodes it and the iPhone app that decodes it, so the two cannot drift.
-        // Foundation only: it has to build for iOS.
-        .target(
-            name: "FleetViewClient",
-            path: "Sources/FleetViewClient"
-        ),
         // Paired devices and their tokens (`~/.fleetview/devices.json`), and the pairing code on
         // offer. Server side only; Foundation + CryptoKit, so the test executable covers it.
         .target(
             name: "FleetViewAuth",
-            dependencies: ["FleetViewClient"],
+            dependencies: [.product(name: "FleetViewClient", package: "FleetViewClient")],
             path: "Sources/FleetViewAuth"
         ),
-        // The PTY bridge behind `/term` (Sources/FleetView/Remote/TermBridge.swift), in its own
-        // target so the test executable can drive it against a SCRATCH tmux socket — the file lives
-        // in Remote/ but is excluded from the app target and compiled here instead. macOS-only in
+        // The PTY bridge behind `/term` (Sources/FleetViewTerm/TermBridge.swift), in its own
+        // target so the test executable can drive it against a SCRATCH tmux socket. macOS-only in
         // practice (PTYs are Darwin), never built for iOS.
         .target(
             name: "FleetViewTerm",
-            path: "Sources/FleetView/Remote",
-            sources: ["TermBridge.swift"]
+            path: "Sources/FleetViewTerm"
         ),
         .executableTarget(
             name: "FleetView",
@@ -56,12 +46,11 @@ let package = Package(
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
                 "FleetViewAudit",
                 "FleetViewAuth",
-                "FleetViewClient",
+                .product(name: "FleetViewClient", package: "FleetViewClient"),
                 "FleetViewFiles",
                 "FleetViewTerm",
             ],
-            path: "Sources/FleetView",
-            exclude: ["Remote/TermBridge.swift"]
+            path: "Sources/FleetView"
         ),
         // Run with `swift run FleetViewAuditTests`.
         //
@@ -71,8 +60,8 @@ let package = Package(
         // which keeps the tests runnable here and one edit away from real XCTest later.
         .executableTarget(
             name: "FleetViewAuditTests",
-            dependencies: ["FleetViewAudit", "FleetViewAuth", "FleetViewClient", "FleetViewFiles",
-                           "FleetViewTerm"],
+            dependencies: ["FleetViewAudit", "FleetViewAuth", "FleetViewFiles", "FleetViewTerm",
+                           .product(name: "FleetViewClient", package: "FleetViewClient")],
             path: "Tests/FleetViewAuditTests"
         ),
     ]
